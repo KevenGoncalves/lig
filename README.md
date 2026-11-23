@@ -271,7 +271,7 @@ border = "rounded"         # square, none
 icons = "auto"             # nerd, unicode, none
 height = 8                 # max rows, or "30%"
 
-[keys]                     # `lig keys` shows any key's name
+[keys]                     # `lig keys` shows key names and all configured actions
 accept = ["enter"]
 next = ["tab", "down", "ctrl-n"]
 toggle = ["ctrl-space"]
@@ -309,6 +309,14 @@ With `toggle_only = true`, Lig keeps the popup closed while you type. Press the 
 `keys.toggle` (`Ctrl+Space` by default) to open it; while open, suggestions continue to update
 with the command line. Toggle it again or press `Esc` to close it; it also closes after a
 finished word. Until you toggle, Lig works out nothing for the line, so no registry is searched.
+
+To enable on-demand Tab, update the `[keys]` section:
+
+```toml
+[keys]
+next = ["tab", "down", "ctrl-n"]
+toggle = ["ctrl-space", "tab"]
+```
 
 Try styles without editing anything: `lig preview --all`, `lig preview --theme nord`,
 `lig icons`. A new `theme` or `[colors]` shows in open tabs too, so a light/dark switcher can
