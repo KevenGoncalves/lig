@@ -19,7 +19,8 @@ ZSH = os.environ.get('LIG_TEST_ZSH') or shutil.which('zsh')
 @unittest.skipUnless(shutil.which('tmux') and ZSH, 'tmux and zsh are required')
 class TmuxMirror(unittest.TestCase):
     def test_pane_shows_the_foreground_program_and_its_folder(self):
-        with tempfile.TemporaryDirectory(prefix='lig-mirror-') as directory:
+        # zsh can still be writing its history there as tmux ends it (macOS): leave what it adds.
+        with tempfile.TemporaryDirectory(prefix='lig-mirror-', ignore_cleanup_errors=True) as directory:
             directory = Path(directory).resolve()
             home, project, runtime = directory / 'home', directory / 'project', directory / 'runtime'
             home.mkdir()
