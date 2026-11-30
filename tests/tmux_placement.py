@@ -46,7 +46,17 @@ class TmuxPlacement(unittest.TestCase):
             self.skipTest('bash is unavailable')
         self.check_pane(35, shell=shell, split=True)
 
-    def check_pane(self, lines, terminal='screen', width=100, height=30, shell=None, split=False):
+    # opencode (opentui) saves the cursor with ESC [ s, probes the terminal at the top, restores it
+    # with ESC [ u, then opens its full screen; lig's model lost the cursor there (issue #69).
+    def test_bash_after_a_program_that_saves_the_cursor_with_csi_s(self):
+        shell = shutil.which('bash')
+        if not shell:
+            self.skipTest('bash is unavailable')
+        program = (r"printf '\033[s\033[H\033]66;w=1; \033\\\033[u\033[s"
+                   r"\033[?1049h\033[2J\033[Hfull screen\033[?1049l'")
+        self.check_pane(35, shell=shell, program=program)
+
+    def check_pane(self, lines, terminal='screen', width=100, height=30, shell=None, split=False, program=None):
         with tempfile.TemporaryDirectory(prefix='lig-tmux-') as directory:
             directory = Path(directory)
             config = directory / 'tmux.conf'
@@ -100,10 +110,14 @@ class TmuxPlacement(unittest.TestCase):
             try:
                 tmux('new-session', '-d', '-x', str(width), '-y', str(height), '-s', 'test', 'sh', '-c', command)
                 wait_for('lig-test')
+                if program:
+                    tmux('send-keys', '-t', 'test:0.0', '-l', f'{program}; echo program-""done\r')
+                    wait_for('program-done')
+                    time.sleep(.3)
                 before = capture(history=True)
                 tmux('send-keys', '-t', 'test:0.0', '-l', 'git ch')
                 popup = wait_for('checkout').splitlines()
-                prompt_row = next(i for i, line in enumerate(popup) if line.startswith('lig-test'))
+                prompt_row = max(i for i, line in enumerate(popup) if line.startswith('lig-test'))
                 menu_row = next(i for i, line in enumerate(popup) if 'checkout' in line)
                 self.assertEqual(menu_row, prompt_row + 2, '\n'.join(popup))
                 if split:

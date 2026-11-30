@@ -286,6 +286,51 @@ impl CursorInput {
     }
 }
 
+/// `ESC [ s` and `ESC [ u` (SCOSC, SCORC) save and restore the cursor as `ESC 7` and `ESC 8`
+/// do, in xterm and most terminals; vt100 knows only the latter. opentui (opencode) saves the
+/// cursor this way, moves to the top for its probes, then restores it (issue #69). Only the
+/// screen model sees the translation; the terminal gets the child's own bytes.
+#[derive(Default)]
+struct SaveCursorFix {
+    /// The end of the last chunk that may start one (`ESC`, `ESC [`).
+    pending: Vec<u8>,
+}
+
+impl SaveCursorFix {
+    fn translate<'a>(&mut self, bytes: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+        if self.pending.is_empty() && !bytes.contains(&0x1b) {
+            return std::borrow::Cow::Borrowed(bytes);
+        }
+        let mut joined = std::mem::take(&mut self.pending);
+        joined.extend_from_slice(bytes);
+        let mut out = Vec::with_capacity(joined.len());
+        let mut i = 0;
+        while i < joined.len() {
+            match &joined[i..] {
+                [0x1b, b'[', b's', ..] => {
+                    out.extend_from_slice(b"\x1b7");
+                    i += 3;
+                }
+                [0x1b, b'[', b'u', ..] => {
+                    out.extend_from_slice(b"\x1b8");
+                    i += 3;
+                }
+                // Its rest may come with the next read.
+                [0x1b] | [0x1b, b'['] => {
+                    self.pending = joined[i..].to_vec();
+                    break;
+                }
+                [b, ..] => {
+                    out.push(*b);
+                    i += 1;
+                }
+                [] => unreachable!(),
+            }
+        }
+        std::borrow::Cow::Owned(out)
+    }
+}
+
 /// Count cursor-position queries in the child's output stream. PTY reads may
 /// split the four-byte sequence, so keep just enough tail to join the next
 /// chunk. The bytes themselves are still forwarded immediately.
@@ -706,6 +751,7 @@ pub fn run(shell: PathBuf, login: bool) -> Result<i32> {
         shell_cursor_queries: 0,
         shell_cursor_asked: None,
         cursor_query_counter: CursorQueryCounter::default(),
+        save_cursor_fix: SaveCursorFix::default(),
         config_stamp: config_stamp(),
         config_checked: Instant::now(),
         sync_open: false,
@@ -1159,6 +1205,8 @@ struct Session {
     shell_cursor_asked: Option<Instant>,
     /// Finds those questions even when a PTY read splits `ESC [ 6 n`.
     cursor_query_counter: CursorQueryCounter,
+    /// The cursor saves and restores vt100 doesn't know, for the screen model.
+    save_cursor_fix: SaveCursorFix,
     /// `config.toml` as last read (see [`config_stamp`]), and when it was last looked at.
     config_stamp: Option<(std::time::SystemTime, u64)>,
     config_checked: Instant,
@@ -1498,6 +1546,7 @@ impl Session {
     }
 
     fn process_child_screen(&mut self, bytes: &[u8]) {
+        let bytes = &*self.save_cursor_fix.translate(bytes);
         if let Some(probe) = &mut self.startup_cursor
             && let Some(replay) = &mut probe.replay
             && !replay.extend(bytes)
@@ -3142,6 +3191,25 @@ mod tests {
             cursor.feed(b"x\x1b[3;4R".to_vec(), Reports::Overdue),
             [Keys(b"x".to_vec()), Report(b"\x1b[3;4R".to_vec(), (3, 4))]
         );
+    }
+
+    #[test]
+    fn scosc_and_scorc_save_and_restore_the_model_cursor() {
+        let mut fix = SaveCursorFix::default();
+        // What opencode writes before its full screen (issue #69), split as a read could.
+        let mut parser = vt100::Parser::new(30, 100, 0);
+        parser.process(b"\x1b[29;12H");
+        for chunk in [b"\x1b[s\x1b[6n\x1b[H\x1b]66;w=1; \x1b\\".as_slice(), b"\x1b[6n\x1b", b"[u\x1b[s\x1b[?1049h"] {
+            parser.process(&fix.translate(chunk));
+        }
+        parser.process(b"\x1b[2J\x1b[H full screen\x1b[?1049l");
+        assert_eq!(parser.screen().cursor_position(), (28, 11));
+        // With parameters they mean other things (kitty keyboard flags, left/right margins).
+        for other in [b"\x1b[?u".as_slice(), b"\x1b[>1u", b"\x1b[<u", b"\x1b[1;80s", b"plain"] {
+            assert_eq!(&*fix.translate(other), other);
+        }
+        assert_eq!(&*fix.translate(b"a\x1b"), b"a");
+        assert_eq!(&*fix.translate(b"[31m"), b"\x1b[31m");
     }
 
     #[test]
