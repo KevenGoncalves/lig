@@ -96,7 +96,10 @@ sudo apt update && sudo apt install lig
 
 ### Windows
 
-The install script puts `lig.exe` in `%LOCALAPPDATA%\Programs\lig` and on your `PATH`.
+The install script puts `lig.exe` in `%LOCALAPPDATA%\Programs\lig` and on your `PATH`, with
+Microsoft's ConPTY (`conpty.dll` and `OpenConsole.exe`) beside it: Windows' own console host
+drops images (kitty graphics, sixel) on their way to the terminal. From the zip, keep the three
+together; `lig doctor` says which one Lig uses.
 
 - **PowerShell**: `lig install` (PowerShell 7) or `lig install powershell` (5.1) starts
   PowerShell inside Lig from your profile; scripts and other hosts (VS Code) start as usual.

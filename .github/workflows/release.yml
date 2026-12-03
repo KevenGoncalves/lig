@@ -89,6 +89,10 @@ jobs:
           mkdir -p "dist/$name"
           if [ "${{ runner.os }}" = Windows ]; then
             cp target/${{ matrix.target }}/release/lig.exe README.md LICENSE "dist/$name/"
+            # Microsoft's ConPTY, which lets images through (#71); lig.exe uses it beside it.
+            arch=x64
+            [ "${{ matrix.target }}" = aarch64-pc-windows-msvc ] && arch=arm64
+            packaging/windows/conpty.sh "$arch" "dist/$name"
             archive="$name.zip"
             (cd dist && 7z a -tzip "$archive" "$name" >/dev/null)
           else
