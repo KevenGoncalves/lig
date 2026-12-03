@@ -23,9 +23,15 @@ try {
     Expand-Archive $zip $work -Force
     New-Item -ItemType Directory -Force $dir | Out-Null
     $exe = Join-Path $dir 'lig.exe'
-    # A running lig.exe can't be replaced, but it can be renamed.
-    if (Test-Path $exe) { Move-Item $exe "$exe.old" -Force }
-    Copy-Item (Join-Path $work "$name\lig.exe") $exe
+    # lig.exe, and Microsoft's ConPTY beside it (it lets images through). A running file can't
+    # be replaced, but it can be renamed.
+    foreach ($file in 'lig.exe', 'conpty.dll', 'OpenConsole.exe', 'THIRD-PARTY-NOTICES.txt') {
+        $from = Join-Path $work "$name\$file"
+        if (-not (Test-Path $from)) { continue }
+        $to = Join-Path $dir $file
+        if (Test-Path $to) { Move-Item $to "$to.old" -Force }
+        Copy-Item $from $to
+    }
 } finally {
     Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 }

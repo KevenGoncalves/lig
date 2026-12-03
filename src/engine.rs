@@ -1101,9 +1101,12 @@ impl Engine {
         };
         // Fuzzy matches (shown only when nothing matches by prefix) best match first.
         let fuzzy = |s: &Scored| s.tier.max(1) - 1;
+        // Exactly what's typed first (`cl` before `clear`, #73), then by kind and priority.
+        let inexact = |s: &Scored| s.tier != 0;
         scored.sort_by(|a, b| {
             fuzzy(a)
                 .cmp(&fuzzy(b))
+                .then(inexact(a).cmp(&inexact(b)))
                 .then(kind_tier(a.idx).cmp(&kind_tier(b.idx)))
                 .then(b.priority.total_cmp(&a.priority))
                 .then(a.tier.cmp(&b.tier))
@@ -1965,6 +1968,17 @@ mod tests {
         let r = labels(&mut e, &env, "git rebase --");
         assert!(r.iter().any(|x| x.0 == "--autosquash"));
         assert!(r.iter().any(|x| x.0 == "--keep-base"), "{r:?}");
+    }
+
+    #[test]
+    fn an_exact_match_comes_first() {
+        let (mut e, mut env) = engine();
+        // An alias ranks above a shell function, but `cl` is what's typed (#73).
+        env.aliases = Arc::new(HashMap::from([("clx".to_string(), "ls".to_string())]));
+        env.functions = Arc::new(vec!["cl".to_string()]);
+        let r: Vec<String> = e.complete("cl", &env, true, true).items.into_iter().map(|s| s.label).collect();
+        assert_eq!(r.first().map(String::as_str), Some("cl"), "{r:?}");
+        assert!(r.iter().any(|x| x == "clx"), "{r:?}");
     }
 
     #[test]

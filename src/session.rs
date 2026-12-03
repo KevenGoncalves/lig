@@ -2714,6 +2714,18 @@ impl Session {
                 self.line.chars().take(n.saturating_sub(s.delete)).collect()
             };
             let result = format!("{kept}{}", s.insert);
+            // What's already typed (`cl` picked on `cl`, #73): nothing to insert, and the popup
+            // would come back for the same line. Close it until the line changes; then Enter
+            // runs it, or a space goes on to its arguments.
+            if result == self.line && s.back == 0 {
+                self.dismiss();
+                if run {
+                    fwd.push(b'\r');
+                }
+                self.items.clear();
+                self.items_line.clear();
+                return;
+            }
             self.close_after_insert =
                 !(result.is_empty() || result.ends_with(|c: char| c.is_whitespace() || crate::engine::is_sep(c)));
             // Fish (and PowerShell, and a host's shells that are asked) may turn the insertion down,
