@@ -964,6 +964,15 @@ fn doctor() -> Result<()> {
     if std::env::var_os("ZELLIJ").is_some() {
         println!("{}", mirror::doctor_status(lig_pid, true, std::env::var_os("LIG_NO_MIRROR").is_some()));
     }
+    #[cfg(windows)]
+    if pty::conpty_is_bundled() {
+        println!("[ok  ] pseudo console: conpty.dll and OpenConsole.exe next to lig.exe (images pass through)");
+    } else {
+        println!(
+            "[warn] pseudo console: Windows' own, which drops images (kitty graphics, sixel); \
+             put conpty.dll and OpenConsole.exe from the release zip next to lig.exe"
+        );
+    }
     Ok(())
 }
 

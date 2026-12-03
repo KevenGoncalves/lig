@@ -33,6 +33,8 @@ impl Command {
 pub type Spawned = (Pty, Box<dyn Read + Send>, Box<dyn Write + Send>);
 
 pub use imp::Pty;
+#[cfg(windows)]
+pub use imp::conpty_is_bundled;
 
 #[cfg(unix)]
 mod imp {
@@ -102,13 +104,72 @@ mod imp {
     use windows_sys::Win32::System::Console::{
         COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
     };
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
     use windows_sys::Win32::System::Pipes::CreatePipe;
     use windows_sys::Win32::System::Threading::*;
+    use windows_sys::core::HRESULT;
+
+    /// The pseudo console's functions: from Microsoft's newer ConPTY when `conpty.dll` and the
+    /// `OpenConsole.exe` it starts are next to lig.exe (the release zips have them), else
+    /// Windows' own. Windows' own console host redraws what programs write and drops what it
+    /// doesn't know, such as the kitty graphics protocol's images (#71); the newer one passes
+    /// them on.
+    struct ConPty {
+        create: unsafe extern "system" fn(COORD, HANDLE, HANDLE, u32, *mut HPCON) -> HRESULT,
+        resize: unsafe extern "system" fn(HPCON, COORD) -> HRESULT,
+        close: unsafe extern "system" fn(HPCON),
+        bundled: bool,
+    }
+
+    static WINDOWS: ConPty =
+        ConPty { create: CreatePseudoConsole, resize: ResizePseudoConsole, close: ClosePseudoConsole, bundled: false };
+
+    fn bundled() -> Option<&'static ConPty> {
+        static BUNDLED: std::sync::OnceLock<Option<ConPty>> = std::sync::OnceLock::new();
+        BUNDLED.get_or_init(bundled_conpty).as_ref()
+    }
+
+    fn bundled_conpty() -> Option<ConPty> {
+        let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+        if !dir.join("OpenConsole.exe").is_file() {
+            return None;
+        }
+        // By its full path: never a conpty.dll from the current folder or PATH.
+        let path = wide(dir.join("conpty.dll").as_os_str());
+        unsafe {
+            let module = LoadLibraryExW(
+                path.as_ptr(),
+                null_mut(),
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            );
+            if module.is_null() {
+                return None;
+            }
+            let create = GetProcAddress(module, c"ConptyCreatePseudoConsole".as_ptr().cast())?;
+            let resize = GetProcAddress(module, c"ConptyResizePseudoConsole".as_ptr().cast())?;
+            let close = GetProcAddress(module, c"ConptyClosePseudoConsole".as_ptr().cast())?;
+            Some(ConPty {
+                create: std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(create),
+                resize: std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(resize),
+                close: std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(close),
+                bundled: true,
+            })
+        }
+    }
+
+    /// Which pseudo console lig runs the shell in (for `lig doctor`).
+    pub fn conpty_is_bundled() -> bool {
+        bundled().is_some()
+    }
 
     /// A shell in a pseudo console. ConPTY is created without `PSEUDOCONSOLE_INHERIT_CURSOR`:
     /// with it, ConPTY asks for the cursor position and can hang even when answered.
     pub struct Pty {
         hpc: HPCON,
+        /// The ConPTY that made `hpc`, which resizes and closes it.
+        api: &'static ConPty,
         process: HANDLE,
         pid: u32,
     }
@@ -180,7 +241,13 @@ mod imp {
                 }
                 let mut hpc: HPCON = 0;
                 let size = COORD { X: cols as i16, Y: rows as i16 };
-                let hr = CreatePseudoConsole(size, in_read, out_write, 0, &mut hpc);
+                let mut api = bundled().unwrap_or(&WINDOWS);
+                let mut hr = (api.create)(size, in_read, out_write, 0, &mut hpc);
+                if hr != 0 && api.bundled {
+                    // The bundled one didn't start (OpenConsole.exe blocked?): Windows' own.
+                    api = &WINDOWS;
+                    hr = (api.create)(size, in_read, out_write, 0, &mut hpc);
+                }
                 // The pseudo console holds its own copies.
                 CloseHandle(in_read);
                 CloseHandle(out_write);
@@ -192,7 +259,7 @@ mod imp {
                 let reader = std::fs::File::from_raw_handle(out_read);
                 let writer = std::fs::File::from_raw_handle(in_write);
                 // Owns the pseudo console from here, so an error below closes it.
-                let mut pty = Pty { hpc, process: null_mut(), pid: 0 };
+                let mut pty = Pty { hpc, api, process: null_mut(), pid: 0 };
 
                 let mut size = 0usize;
                 InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
@@ -264,7 +331,7 @@ mod imp {
         }
 
         pub fn resize(&self, rows: u16, cols: u16, _pixels: (u16, u16)) {
-            unsafe { ResizePseudoConsole(self.hpc, COORD { X: cols as i16, Y: rows as i16 }) };
+            unsafe { (self.api.resize)(self.hpc, COORD { X: cols as i16, Y: rows as i16 }) };
         }
 
         /// The pseudo console's output stays open after the shell exits, so watch the process.
@@ -297,7 +364,7 @@ mod imp {
         /// Before Windows 11 24H2 this blocks until the output is read: keep the reader running.
         fn drop(&mut self) {
             unsafe {
-                ClosePseudoConsole(self.hpc);
+                (self.api.close)(self.hpc);
                 if !self.process.is_null() {
                     CloseHandle(self.process);
                 }
