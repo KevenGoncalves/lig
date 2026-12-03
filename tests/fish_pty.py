@@ -412,6 +412,32 @@ class WrappedTests(unittest.TestCase):
                 finally:
                     fish.close()
 
+    def test_picking_what_is_typed_closes_the_popup(self):
+        """#73: Enter on `wrapcl` with `wrapcl` typed changed nothing, and the popup came back
+        for the same line with the first item selected; now it closes, and Enter runs the line."""
+        shell = os.environ.get('LIG_TEST_ZSH') or shutil.which('zsh')
+        if not shell:
+            self.skipTest('zsh is unavailable')
+        term = Fish(wrapped=True, shell=shell, lig_config='[behavior]\ncomplete_commands = true\n',
+                    after_config='wrapcl() { echo WRAPCL-""RAN; }\nwrapclx() { :; }\n')
+        try:
+            start = len(term.output)
+            term.send('wrapcl')
+            term.wait_popup('wrapclx', start)
+            # Down and back Up: `wrapcl` is selected, and Enter picks it.
+            term.send(b'\x1b[B')
+            term.send(b'\x1b[A')
+            start = len(term.output)
+            term.send(b'\r')
+            term.read(.6)
+            self.assertNotIn(POPUP, term.output[start:], term.plain(start))
+            term.assert_buffer('wrapcl')
+            start = len(term.output)
+            term.send(b'\r')
+            term.wait_text('WRAPCL-RAN', start)
+        finally:
+            term.close()
+
     def test_missing_snapshot_reply_recovers_without_a_new_prompt(self):
         hook = r"""
 functions --erase __lig_report
