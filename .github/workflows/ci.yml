@@ -74,6 +74,7 @@ jobs:
             [ "$arch" = aarch64 ] && bin=target/aarch64-pc-windows-msvc/release/lig.exe
             mkdir -p "dist/$name"
             cp "$bin" README.md LICENSE "dist/$name/"
+            packaging/windows/conpty.sh "$([ "$arch" = aarch64 ] && echo arm64 || echo x64)" "dist/$name"
             (cd dist && 7z a -tzip "$name.zip" "$name" >/dev/null)
           done
       - uses: actions/upload-artifact@v4
@@ -83,5 +84,11 @@ jobs:
           path: dist/*.zip
       - name: End to end in PowerShell 7, Windows PowerShell and cmd
         timeout-minutes: 15
-        run: cargo run --release --manifest-path tests/windows/Cargo.toml -- target/release/lig.exe
+        run: |
+          cargo build --release --manifest-path tests/windows/Cargo.toml
+          # As released: lig.exe with Microsoft's ConPTY beside it. The test's own pseudo console
+          # gets it too, as a terminal that lets images through would have (#71).
+          packaging/windows/conpty.sh x64 target/release
+          cp target/release/conpty.dll target/release/OpenConsole.exe tests/windows/target/release/
+          cargo run --release --manifest-path tests/windows/Cargo.toml -- target/release/lig.exe
       - run: cargo test --locked

@@ -233,6 +233,23 @@ fn run_shell(r: &mut Report, lig: &Path, shell: &str) -> anyhow::Result<()> {
         t.settle(500);
     }
 
+    // The kitty graphics protocol's sequences (images, and the query programs send first) reach
+    // the terminal: Windows' own console host drops them, the ConPTY lig ships doesn't (#71).
+    // Enter twice: the first may pick the file from the popup.
+    if cfg!(windows) {
+        std::fs::write(dir.join("apc.txt"), b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\r\n")?;
+        let start = t.raw.len();
+        t.type_text("type apc.txt");
+        t.settle(800);
+        t.send("\r");
+        t.settle(800);
+        t.send("\r");
+        let passed = t.wait(10_000, |t| t.raw[start..].windows(8).any(|w| w == b"\x1b_Gi=31,"));
+        ok &= r.check(format!("{shell}: kitty graphics sequences reach the terminal"), passed, t.cursor_line());
+        t.wait(5_000, |t| t.at_prompt());
+        t.settle(500);
+    }
+
     // Up browses PowerShell's history with text on the line, though lig asks for the line
     // after each key (#43: that used to send PSReadLine back to the newest entry).
     if matches!(shell, "pwsh" | "powershell") {
