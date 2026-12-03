@@ -237,7 +237,8 @@ fn run_shell(r: &mut Report, lig: &Path, shell: &str) -> anyhow::Result<()> {
     // the terminal: Windows' own console host drops them, the ConPTY lig ships doesn't (#71).
     // Enter twice: the first may pick the file from the popup.
     if cfg!(windows) {
-        std::fs::write(dir.join("apc.txt"), b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\r\n")?;
+        // In `alpha`, where the shell is after the folder check above.
+        std::fs::write(dir.join("alpha").join("apc.txt"), b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\r\n")?;
         let start = t.raw.len();
         t.type_text("type apc.txt");
         t.settle(800);
