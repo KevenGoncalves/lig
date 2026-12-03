@@ -26,6 +26,8 @@ struct Term {
     parser: vt100::Parser,
     /// Everything lig wrote, for the report when a check fails.
     raw: Vec<u8>,
+    /// The end of the last read, which may start a cursor position query.
+    query_tail: Vec<u8>,
 }
 
 impl Term {
@@ -40,22 +42,42 @@ impl Term {
                 }
             }
         });
-        Ok(Term { w, pty, rx, parser: vt100::Parser::new(ROWS, COLS, 0), raw: vec![] })
+        Ok(Term { w, pty, rx, parser: vt100::Parser::new(ROWS, COLS, 0), raw: vec![], query_tail: vec![] })
     }
 
     fn pump(&mut self, until: Instant) -> bool {
         let Some(left) = until.checked_duration_since(Instant::now()) else { return false };
         match self.rx.recv_timeout(left) {
             Ok(b) => {
-                self.parser.process(&b);
-                self.raw.extend(b);
+                self.take(b);
                 while let Ok(b) = self.rx.try_recv() {
-                    self.parser.process(&b);
-                    self.raw.extend(b);
+                    self.take(b);
                 }
                 true
             }
             Err(_) => false,
+        }
+    }
+
+    fn take(&mut self, b: Vec<u8>) {
+        self.parser.process(&b);
+        self.answer(&b);
+        self.raw.extend(b);
+    }
+
+    /// Answer cursor position queries as a terminal does: Microsoft's newer ConPTY (shipped
+    /// with lig for #71) asks after its redraws and waits for the answer.
+    fn answer(&mut self, b: &[u8]) {
+        const QUERY: &[u8] = b"\x1b[6n";
+        let joined = [self.query_tail.as_slice(), b].concat();
+        let n = joined.windows(QUERY.len()).filter(|w| *w == QUERY).count();
+        self.query_tail = joined[joined.len() - joined.len().min(QUERY.len() - 1)..].to_vec();
+        for _ in 0..n {
+            let (row, col) = self.parser.screen().cursor_position();
+            let _ = write!(self.w, "\x1b[{};{}R", row + 1, col + 1);
+        }
+        if n > 0 {
+            let _ = self.w.flush();
         }
     }
 
