@@ -15,7 +15,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -58,24 +57,19 @@ def reports(output, token=TOKEN):
 
 class Resume(unittest.TestCase):
     def watchdog(self, seconds=60):
-        """A test that hangs says where, with what lig drew and logged, and fails the run."""
-        def fire():
+        """A test that hangs says where, with what lig drew and logged, and fails the run.
+        An alarm, not a thread: forking a pty from a threaded process can deadlock."""
+        def fire(*_):
             sys.stderr.write(f'\nWATCHDOG: {self.id()} still running after {seconds}s\n')
             sys.stderr.write(f'output tail: {getattr(self, "output", b"")[-3000:]!r}\n')
             for log in Path(self.home).rglob('lig.log'):
                 sys.stderr.write(f'--- {log}\n' + '\n'.join(log.read_text(errors='replace').splitlines()[-80:]) + '\n')
-            try:
-                sys.stderr.write(subprocess.run(['ps', '-o', 'pid,ppid,pgid,stat,command', '-U', str(os.getuid())],
-                                                capture_output=True, text=True, timeout=5).stdout)
-            except Exception as e:
-                sys.stderr.write(f'ps failed: {e}\n')
-            faulthandler.dump_traceback(all_threads=True)
+            faulthandler.dump_traceback()
             sys.stderr.flush()
             os._exit(3)
-        timer = threading.Timer(seconds, fire)
-        timer.daemon = True
-        timer.start()
-        self.addCleanup(timer.cancel)
+        signal.signal(signal.SIGALRM, fire)
+        signal.alarm(seconds)
+        self.addCleanup(signal.alarm, 0)
 
     def start(self, shell, resume=None, enabled=True):
         """lig with `shell`, the way the shell integration starts it, or the way a record says."""
@@ -95,7 +89,9 @@ class Resume(unittest.TestCase):
                'HISTFILE': str(self.home / 'history'), 'LIG_LOG': '1'}
         if shell == 'zsh':
             (self.home / '.zshenv').write_text('skip_global_compinit=1\n')
-            (self.home / '.zshrc').write_text("PROMPT='rs> '\nHISTSIZE=100 SAVEHIST=100\nsetopt inc_append_history\n")
+            # macOS's /etc/zshrc sets its own HISTFILE.
+            (self.home / '.zshrc').write_text(
+                "PROMPT='rs> '\nHISTFILE=$HOME/history HISTSIZE=100 SAVEHIST=100\nsetopt inc_append_history\n")
         elif shell == 'bash':
             (self.home / '.bashrc').write_text("PS1='rs> '\nPROMPT_COMMAND='history -a'\n")
         else:
@@ -108,7 +104,9 @@ class Resume(unittest.TestCase):
         if self.pid == 0:
             os.chdir(self.home)
             os.execve(SHELLS[shell] if resume is None else str(BIN), argv, env)
-        self.addCleanup(lambda: (os.kill(self.pid, signal.SIGKILL), os.waitpid(self.pid, 0)))
+        # Closed before the wait: on macOS a process exits only once what it wrote to its
+        # terminal is read, and nothing reads it any more.
+        self.addCleanup(lambda: (os.kill(self.pid, signal.SIGKILL), os.close(self.fd), os.waitpid(self.pid, 0)))
         self.output = b''
 
     def read_until(self, found, timeout=10):
