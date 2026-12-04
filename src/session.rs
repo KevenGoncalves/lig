@@ -2321,6 +2321,11 @@ impl Session {
                 fwd.extend_from_slice(raw);
                 continue;
             }
+            // Suggestions the popup was toggled open for came, but aren't drawn yet: draw them,
+            // for the key to act on.
+            if self.manual && !self.popup_open() && self.items_line == self.line && !self.items.is_empty() {
+                self.render();
+            }
             if (key == Key::ENTER && self.enter_should_wait()) || self.popup_key_should_wait(&key) {
                 if !self.unconfirmed().is_empty() {
                     let expected = format!("{}{}", self.line, self.unconfirmed());
@@ -2533,17 +2538,22 @@ impl Session {
     }
 
     /// A popup key (Tab, arrows, accept) while the popup on screen is kept from an older line
-    /// (fish hasn't reported the new one yet): passed on, the shell would take it. It waits
-    /// like Enter does.
+    /// (fish hasn't reported the new one yet): passed on, the shell would take it. Or Tab
+    /// typed again, or an arrow, while the popup it was toggled open for is loading: it would
+    /// go to the shell, or open the popup again. It waits like Enter does.
     fn popup_key_should_wait(&self, key: &Key) -> bool {
-        self.pending_enter.is_none()
-            && self.shown.is_some()
+        let action = self.bindings.action(key);
+        let stale = self.shown.is_some()
             && self.drawable()
             && (self.fish_stale() || !self.unconfirmed().is_empty())
-            && matches!(
-                self.bindings.action(key),
-                Some(Action::Next | Action::Prev | Action::Accept | Action::AcceptAndRun)
-            )
+            && matches!(action, Some(Action::Next | Action::Prev | Action::Accept | Action::AcceptAndRun));
+        let opening = self.manual
+            && !self.popup_open()
+            && self.can_show()
+            && self.dismissed.as_deref() != Some(self.line.as_str())
+            && self.loading.as_ref().is_some_and(|(l, _, _)| *l == self.line)
+            && matches!(action, Some(Action::Next | Action::Prev));
+        self.pending_enter.is_none() && (stale || opening)
     }
 
     /// Text typed to fish that no report has shown yet, if typed recently.
