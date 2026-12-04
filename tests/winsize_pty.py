@@ -32,7 +32,9 @@ class WinsizePty(unittest.TestCase):
             os.execve(BIN, [BIN, 'shell', '--shell', shutil.which('bash')],
                       {'HOME': str(directory), 'PATH': os.environ['PATH'], 'TERM': 'xterm-256color',
                        'XDG_RUNTIME_DIR': str(runtime), 'XDG_STATE_HOME': str(directory / 'state')})
-        self.addCleanup(lambda: (os.kill(self.pid, signal.SIGKILL), os.waitpid(self.pid, 0)))
+        # Closed before the wait: on macOS a process exits only once what it wrote to its
+        # terminal is read, and nothing reads it any more.
+        self.addCleanup(lambda: (os.kill(self.pid, signal.SIGKILL), os.close(self.fd), os.waitpid(self.pid, 0)))
         self.resize(40, 120, 1200, 800)
         self.output = b''
         self.read_until(b'ws> ')

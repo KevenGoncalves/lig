@@ -214,10 +214,13 @@ class Fish:
             if found:
                 exit_status = os.waitstatus_to_exitcode(result)
                 break
+        # Closed before the wait: on macOS a process exits only once what it wrote to its
+        # terminal is read, and nothing reads it any more.
         if exit_status is None:
             os.kill(self.pid, signal.SIGKILL)
-            os.waitpid(self.pid, 0)
         os.close(self.fd)
+        if exit_status is None:
+            os.waitpid(self.pid, 0)
         self.tmp.cleanup()
         if exit_status is None:
             raise AssertionError('shell did not exit')
