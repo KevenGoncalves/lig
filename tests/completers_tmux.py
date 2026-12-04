@@ -114,6 +114,31 @@ class CompletersTmux(unittest.TestCase):
         self.wait('no alpha and beta from zsh', lambda s: 'alpha' in self.popup(s) and 'beta' in self.popup(s))
         self.assertNotIn('Asking zsh', self.popup(self.screen()))
 
+    def test_zsh_autosuggestions_loaded_later_keeps_its_ignored_widgets(self):
+        """Issue #75: zsh-autosuggestions sets its ignored widgets only if the list doesn't
+        exist. Loaded after lig (zinit's turbo mode), it got lig's entry alone, wrapped
+        fast-syntax-highlighting's `orig-*` widgets and keys stopped working."""
+        # What the plugin does when it loads at the first prompt; the list goes to a file.
+        load = (
+            "_plugin_load() {\n"
+            "  precmd_functions=(${precmd_functions:#_plugin_load})\n"
+            "  (( ! ${+ZSH_AUTOSUGGEST_IGNORE_WIDGETS} )) && ZSH_AUTOSUGGEST_IGNORE_WIDGETS=(plugin-default)\n"
+            "  print -r -- ${(j:,:)ZSH_AUTOSUGGEST_IGNORE_WIDGETS} > $HOME/ignored\n"
+            "}\n"
+            "precmd_functions+=(_plugin_load)\n"
+        )
+        cases = {
+            'loaded later': ('', 'orig-*,beep,run-help,set-local-history,which-command,yank,yank-pop,zle-*,_lig_insert'),
+            "the user's own list": ("ZSH_AUTOSUGGEST_IGNORE_WIDGETS=(mine)\n", 'mine,_lig_insert'),
+        }
+        for name, (own, expected) in cases.items():
+            with self.subTest(name):
+                self.start('zsh', rc_extra=own + load)
+                ignored = Path(self.dir.name) / 'home/ignored'
+                self.wait('the plugin never loaded', lambda s: ignored.exists())
+                self.assertEqual(ignored.read_text().strip(), expected)
+                self.doCleanups()
+
     def test_zsh_is_asked_again_when_its_answer_is_lost_or_for_another_line(self):
         """A lost answer, or one for another line, left the popup on "Asking zsh" for good."""
         answers = {

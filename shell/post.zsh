@@ -61,8 +61,12 @@ if [[ -o interactive && -z "$LIG_DISABLE" && -n "$LIG_TTY" && "$LIG_TTY" == "$TT
     # `if`, not `&&`: a widget that returns non-zero beeps.
     if (( ${+functions[_zsh_autosuggest_fetch]} )); then _zsh_autosuggest_fetch; fi
   }
-  # zsh-autosuggestions' widget wrapper would restore the old suggestion mid-read.
-  typeset -ga ZSH_AUTOSUGGEST_IGNORE_WIDGETS
+  # zsh-autosuggestions' widget wrapper would restore the old suggestion mid-read. The plugin
+  # sets its defaults only if the list doesn't exist, so a plugin loaded later (zinit's turbo
+  # mode) would get lig's entry alone and wrap the widgets it shouldn't: give it its defaults.
+  (( ${+ZSH_AUTOSUGGEST_IGNORE_WIDGETS} )) || typeset -ga ZSH_AUTOSUGGEST_IGNORE_WIDGETS=(
+    'orig-*' beep run-help set-local-history which-command yank yank-pop 'zle-*'
+  )
   ZSH_AUTOSUGGEST_IGNORE_WIDGETS+=(_lig_insert)
 
   # Generators need the shell's cwd and PATH; aliases, functions and exported variables sent on change (split by \x1e).
