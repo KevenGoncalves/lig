@@ -3,6 +3,7 @@
 terminal: it gives lig a token, reads the records lig reports with it, and starts lig the way
 a record says to resume it. Run after cargo build --release: python3 tests/resume_pty.py."""
 import base64
+import faulthandler
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -55,11 +57,32 @@ def reports(output, token=TOKEN):
 
 
 class Resume(unittest.TestCase):
+    def watchdog(self, seconds=60):
+        """A test that hangs says where, with what lig drew and logged, and fails the run."""
+        def fire():
+            sys.stderr.write(f'\nWATCHDOG: {self.id()} still running after {seconds}s\n')
+            sys.stderr.write(f'output tail: {getattr(self, "output", b"")[-3000:]!r}\n')
+            for log in Path(self.home).rglob('lig.log'):
+                sys.stderr.write(f'--- {log}\n' + '\n'.join(log.read_text(errors='replace').splitlines()[-80:]) + '\n')
+            try:
+                sys.stderr.write(subprocess.run(['ps', '-o', 'pid,ppid,pgid,stat,command', '-U', str(os.getuid())],
+                                                capture_output=True, text=True, timeout=5).stdout)
+            except Exception as e:
+                sys.stderr.write(f'ps failed: {e}\n')
+            faulthandler.dump_traceback(all_threads=True)
+            sys.stderr.flush()
+            os._exit(3)
+        timer = threading.Timer(seconds, fire)
+        timer.daemon = True
+        timer.start()
+        self.addCleanup(timer.cancel)
+
     def start(self, shell, resume=None, enabled=True):
         """lig with `shell`, the way the shell integration starts it, or the way a record says."""
         if not SHELLS[shell]:
             self.skipTest(f'{shell} is unavailable')
         self.home = Path(tempfile.mkdtemp(prefix='lig-resume-'))
+        self.watchdog()
         self.addCleanup(shutil.rmtree, self.home, True)
         (self.home / 'runtime').mkdir(mode=0o700)
         (self.home / 'config/lig').mkdir(parents=True)
@@ -69,7 +92,7 @@ class Resume(unittest.TestCase):
                'TERM': 'xterm-256color', 'SHELL': SHELLS[shell], 'XDG_RUNTIME_DIR': str(self.home / 'runtime'),
                'XDG_CONFIG_HOME': str(self.home / 'config'), 'XDG_DATA_HOME': str(self.home / 'data'),
                'XDG_STATE_HOME': str(self.home / 'state'), 'ZDOTDIR': str(self.home), 'OSC7577_TOKEN': TOKEN,
-               'HISTFILE': str(self.home / 'history')}
+               'HISTFILE': str(self.home / 'history'), 'LIG_LOG': '1'}
         if shell == 'zsh':
             (self.home / '.zshenv').write_text('skip_global_compinit=1\n')
             (self.home / '.zshrc').write_text("PROMPT='rs> '\nHISTSIZE=100 SAVEHIST=100\nsetopt inc_append_history\n")
@@ -184,4 +207,4 @@ class Resume(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main()
+    unittest.main(verbosity=2)
