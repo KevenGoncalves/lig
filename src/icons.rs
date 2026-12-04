@@ -6,8 +6,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use crate::config::IconOverride;
-use crate::spec::{Icon, Kind};
+use regex_automata::meta::Regex;
+use unicode_width::UnicodeWidthStr;
+
+use crate::config::{Config, GitAddConfig, IconOverride};
+use crate::spec::{GitChange, GitStatus, Icon, Kind};
 
 const UNKNOWN: u8 = 0;
 const YES: u8 = 1;
@@ -83,23 +86,60 @@ const KINDS: [Kind; 10] = [
     Kind::Back,
 ];
 
+const GIT_CHANGES: [GitChange; 3] = [GitChange::Added, GitChange::Modified, GitChange::Deleted];
+
+fn git_status_name(change: GitChange) -> &'static str {
+    match change {
+        GitChange::Added => "git-added",
+        GitChange::Modified => "git-modified",
+        GitChange::Deleted => "git-deleted",
+    }
+}
+
+pub(crate) fn is_git_status_name(name: &str) -> bool {
+    GIT_CHANGES.iter().any(|change| git_status_name(*change) == name)
+}
+
+fn is_git_status_glyph(glyph: &str) -> bool {
+    static EMOJI_STYLE: OnceLock<Regex> = OnceLock::new();
+    glyph.is_empty()
+        || (glyph.width() > 0
+            && !glyph.chars().any(char::is_control)
+            && !EMOJI_STYLE
+                .get_or_init(|| {
+                    Regex::new(concat!(
+                        r"[\p{Emoji_Presentation}\p{Emoji_Modifier}\u{fe0f}\u{20e3}]",
+                        r"|\p{Extended_Pictographic}\u{200d}",
+                    ))
+                    .expect("valid emoji presentation pattern")
+                })
+                .is_match(glyph))
+}
+
 /// An `[icons]` key as looked up: lowercase; `_` as `-` in names (`git_branch`).
-fn normalize(key: &str) -> String {
+pub(crate) fn normalize(key: &str) -> String {
     let k = key.trim().to_lowercase();
     if k.contains('.') { k } else { k.replace('_', "-") }
 }
 
-/// Load `[icons]` (call once, before drawing). Unknown names are reported; file names are taken as is.
-pub fn set_overrides(icons: &BTreeMap<String, IconOverride>) {
-    let _ = OVERRIDES.set(overrides(icons));
+/// Load icon overrides once, before drawing.
+pub fn set_overrides(config: &Config) {
+    let _ = OVERRIDES.set(overrides(&config.icons, &config.git_add));
 }
 
-fn overrides(icons: &BTreeMap<String, IconOverride>) -> Overrides {
-    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
-    let mut map = Overrides::new();
+fn icon_parts(value: &IconOverride) -> (Option<&str>, Option<&str>) {
+    match value {
+        IconOverride::Glyph(g) => (Some(g), None),
+        IconOverride::Style(s) => (s.glyph.as_deref(), s.color.as_deref()),
+    }
+}
+
+fn overrides(icons: &BTreeMap<String, IconOverride>, git_add: &GitAddConfig) -> Overrides {
+    let mut map = HashMap::new();
     for (key, value) in icons {
         let mut name = normalize(key);
-        let known = KINDS.iter().any(|k| kind_name(*k) == name) || Icon::from_name(&name).is_some();
+        let git_status = is_git_status_name(&name);
+        let known = git_status || KINDS.iter().any(|k| kind_name(*k) == name) || Icon::from_name(&name).is_some();
         if !known && (name.contains('.') || key.starts_with(|c: char| c.is_uppercase())) {
             // A file name, matched lowercased but with its `_` (`BUILD_NOTES`).
             name = key.trim().to_lowercase();
@@ -107,13 +147,48 @@ fn overrides(icons: &BTreeMap<String, IconOverride>) -> Overrides {
             eprintln!("lig: unknown icon {key:?} in [icons] (`lig icons` lists the names)");
             continue;
         }
-        let (glyph, color) = match value {
-            IconOverride::Glyph(g) => (Some(g.clone()), None),
-            IconOverride::Style(s) => (s.glyph.clone(), s.color.clone()),
-        };
-        map.insert(name, (glyph.map(leak), color.map(|c| leak(crate::config::sgr_color(&c, 38)))));
+        map.insert(name, icon_parts(value));
     }
-    map
+    for (change, value) in [
+        (GitChange::Added, git_add.added.as_ref()),
+        (GitChange::Modified, git_add.modified.as_ref()),
+        (GitChange::Deleted, git_add.deleted.as_ref()),
+    ] {
+        if let Some(value) = value {
+            let (glyph, color) = icon_parts(value);
+            let entry = map.entry(git_status_name(change).into()).or_default();
+            *entry = (glyph.or(entry.0), color.or(entry.1));
+        }
+    }
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    map.into_iter()
+        .map(|(name, (glyph, color))| {
+            let glyph = glyph.filter(|g| !is_git_status_name(&name) || is_git_status_glyph(g));
+            (name, (glyph.map(|g| leak(g.to_owned())), color.map(|c| leak(crate::config::sgr_color(c, 38)))))
+        })
+        .collect()
+}
+
+/// Git badge glyph, compact fallback, and SGR foreground.
+pub fn git_status(status: GitStatus) -> (&'static str, &'static str, &'static str) {
+    git_status_with(OVERRIDES.get(), status)
+}
+
+fn git_status_with(map: Option<&Overrides>, status: GitStatus) -> (&'static str, &'static str, &'static str) {
+    let (circled, plain, color) = match status.change {
+        GitChange::Added => ("Ⓐ", "A", "32"),
+        GitChange::Modified => ("Ⓜ\u{fe0e}", "M", "33"),
+        GitChange::Deleted => ("Ⓓ", "D", "31"),
+    };
+    let (custom_glyph, custom_color) =
+        map.and_then(|m| m.get(git_status_name(status.change))).copied().unwrap_or_default();
+    let fallback = if status.staged { circled } else { plain };
+    let glyph = match custom_glyph {
+        Some("") => "",
+        Some(glyph) if status.staged => glyph,
+        _ => fallback,
+    };
+    (glyph, fallback, custom_color.unwrap_or(color))
 }
 
 /// `(glyph, SGR color)` for a suggestion: the built-in one, then the
@@ -142,7 +217,9 @@ fn apply(
         if let Some((_, ext)) = name.rsplit_once('.') {
             keys.push(format!("*.{ext}"));
         }
-        keys.push(name);
+        if !is_git_status_name(&name) {
+            keys.push(name);
+        }
     }
     for key in keys {
         if let Some((g, c)) = map.get(&key) {
@@ -352,6 +429,11 @@ pub fn legend(nerd: bool) -> Vec<(&'static str, &'static str, String, String)> {
         let (g, c) = glyph(Kind::Arg, Some(i), "", nerd);
         out.push((g, c, i.name().to_string(), what.to_string()));
     }
+    for change in GIT_CHANGES {
+        let (g, _, c) = git_status(GitStatus::new(change, true));
+        let (plain, _, _) = git_status(GitStatus::new(change, false));
+        out.push((g, c, git_status_name(change).into(), format!("Git status (unstaged: {plain})")));
+    }
     if nerd {
         for f in [
             "main.rs",
@@ -414,9 +496,64 @@ mod tests {
             ("Git_Branch".to_string(), IconOverride::Glyph("B".into())),
         ]
         .into();
-        let map = overrides(&icons);
+        let map = overrides(&icons, &GitAddConfig::default());
         let get = |kind, icon, label: &str| apply(&map, kind, icon, label, default_glyph(kind, icon, label, true));
         assert_eq!(get(Kind::File, None, "BUILD_NOTES").0, "N");
         assert_eq!(get(Kind::Arg, Some(Icon::GitBranch), "main").0, "B");
+    }
+
+    #[test]
+    fn git_status_badges_use_icon_overrides() {
+        use GitChange::{Added, Deleted, Modified};
+
+        let config: crate::config::Config = toml::from_str(
+            r##"
+            [icons]
+            Git_Added = { glyph = "old", color = "40" }
+            git-modified = "~"
+            git-deleted = { color = "#f38ba8" }
+            ["generator:git:add"]
+            git-added = "[+]"
+            git-modified = { color = "205" }
+            "##,
+        )
+        .unwrap();
+        let map = overrides(&config.icons, &config.git_add);
+        let staged = |change| git_status_with(Some(&map), GitStatus::new(change, true));
+        let unstaged = |change| git_status_with(Some(&map), GitStatus::new(change, false));
+        assert_eq!(staged(Added), ("[+]", "Ⓐ", "38;5;40"));
+        assert_eq!(staged(Modified), ("~", "Ⓜ\u{fe0e}", "38;5;205"));
+        assert_eq!(staged(Deleted), ("Ⓓ", "Ⓓ", "38;2;243;139;168"));
+        assert_eq!(unstaged(Added), ("A", "A", "38;5;40"));
+        assert_eq!(unstaged(Modified), ("M", "M", "38;5;205"));
+        assert_eq!(unstaged(Deleted), ("D", "D", "38;2;243;139;168"));
+        let ordinary_file = default_glyph(Kind::File, None, "git-added", false);
+        assert_eq!(apply(&map, Kind::File, None, "git-added", ordinary_file), ordinary_file);
+
+        let entries = [
+            ("git-added".into(), IconOverride::Glyph(String::new())),
+            ("git-modified".into(), IconOverride::Glyph("\x1b[2J".into())),
+            ("git-deleted".into(), IconOverride::Glyph("\u{301}".into())),
+        ];
+        let map = overrides(&entries.into(), &GitAddConfig::default());
+        assert_eq!(git_status_with(Some(&map), GitStatus::new(Added, true)).0, "");
+        assert_eq!(git_status_with(Some(&map), GitStatus::new(Added, false)).0, "");
+        assert_eq!(git_status_with(Some(&map), GitStatus::new(Modified, true)).0, "Ⓜ\u{fe0e}");
+        assert_eq!(git_status_with(Some(&map), GitStatus::new(Deleted, true)).0, "Ⓓ");
+        for change in GIT_CHANGES {
+            assert!(legend(false).iter().any(|entry| entry.2 == git_status_name(change)));
+        }
+    }
+
+    #[test]
+    fn git_status_badges_keep_text_and_nerd_font_glyphs() {
+        for glyph in ["[+]", "Ⓜ\u{fe0e}", "\u{f024}", "क्\u{200d}ष"] {
+            assert!(is_git_status_glyph(glyph));
+        }
+        for glyph in ["🟢", "⌚\u{fe0e}", "Ⓜ\u{fe0f}", "1\u{20e3}", "🏳\u{200d}⚧"] {
+            let git_add = GitAddConfig { modified: Some(IconOverride::Glyph(glyph.into())), ..Default::default() };
+            let map = overrides(&BTreeMap::new(), &git_add);
+            assert_eq!(git_status_with(Some(&map), GitStatus::new(GitChange::Modified, true)).0, "Ⓜ\u{fe0e}");
+        }
     }
 }

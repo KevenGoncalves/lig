@@ -6,6 +6,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::config::Ui;
 use crate::engine::{Kind, Suggestion};
+use crate::spec::GitStatus;
 use crate::theme::{self, Theme};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,8 +51,9 @@ fn style(ui: &Ui) -> Style {
 pub struct Layout {
     pub rect: Rect,
     style: Style,
-    /// Column widths: icon (with its gap), name, description (0: hidden).
+    /// Column widths: icon and status (with their gaps), name, description (0: hidden).
     icon_w: u16,
+    status_w: u16,
     name_w: u16,
     desc_w: u16,
     /// Text lines of the bottom description frame (0: none).
@@ -246,6 +248,18 @@ pub fn layout_at(
     // Without a border the scrollbar takes its own column.
     let bar = 1 - b;
     let chrome_w = 2 * b + style.pad_l + style.pad_r + icon_w + bar;
+    let status_w = if ui.git_status_badges {
+        let width_limit = ui.width.resolve(cols).or_else(|| ui.max_width.resolve(cols)).unwrap_or(cols).min(cols);
+        items
+            .iter()
+            .filter_map(|s| s.git_status)
+            .map(|status| status_width(status, usize::from(width_limit.saturating_sub(chrome_w + 4))))
+            .max()
+            .unwrap_or(0) as u16
+    } else {
+        0
+    };
+    let chrome_w = chrome_w + status_w;
     // Capped before the cast to u16: a longer one would wrap around.
     let longest_name = items.iter().map(|s| s.label.width()).max().unwrap_or(1).min(usize::from(cols)) as u16;
     let fit = |s: &Suggestion| match s.icon {
@@ -260,7 +274,8 @@ pub fn layout_at(
     // Width: fixed, or fit to the content within `min_width..=max_width`.
     let smallest = (chrome_w + 4).min(cols);
     let max_w = ui.max_width.resolve(cols).unwrap_or(cols).clamp(smallest, cols);
-    let mut content_w = chrome_w + name_need + if desc_need > 0 { style.gap + desc_need } else { 0 };
+    let desc_width = if desc_need > 0 { style.gap.saturating_add(desc_need) } else { 0 };
+    let mut content_w = chrome_w.saturating_add(name_need).saturating_add(desc_width);
     if bottom {
         content_w = content_w.max(2 * b + style.pad_l + style.pad_r + longest_desc.min(BOTTOM_DESC_W));
     }
@@ -318,9 +333,25 @@ pub fn layout_at(
         return None;
     }
     // Align the suggestion text with the start of the token being completed.
-    let anchor = ccol.saturating_sub(token_width).saturating_sub(b + style.pad_l + icon_w);
+    let anchor = ccol.saturating_sub(token_width).saturating_sub(b + style.pad_l + icon_w + status_w);
     let col = anchor.min(cols.saturating_sub(width));
-    Some(Layout { rect: Rect { row, col, height, width }, style, icon_w, name_w, desc_w, frame_lines })
+    Some(Layout { rect: Rect { row, col, height, width }, style, icon_w, status_w, name_w, desc_w, frame_lines })
+}
+
+fn status_glyph(glyph: &'static str, fallback: &'static str, available: usize) -> &'static str {
+    if glyph.is_empty() || glyph.width() < available {
+        glyph
+    } else if fallback.width() <= available {
+        fallback
+    } else {
+        ""
+    }
+}
+
+fn status_width(status: GitStatus, available: usize) -> usize {
+    let (glyph, fallback, _) = crate::icons::git_status(status);
+    let glyph = status_glyph(glyph, fallback, available);
+    (glyph.width() + usize::from(!glyph.is_empty())).min(available)
 }
 
 /// The popup as lines of text with SGR codes, each exactly `rect.width` wide.
@@ -368,6 +399,16 @@ pub fn render(ui: &Ui, l: &Layout, items: &[Suggestion], selected: usize, scroll
                     let color = if s.kind == Kind::Info { t.info_fg.as_str() } else { color };
                     line.push_str(&format!("\x1b[{color}m{}\x1b[{fg}m", fit(glyph, l.icon_w as usize)));
                 }
+                if l.status_w > 0 {
+                    let width = usize::from(l.status_w);
+                    if let Some(status) = s.git_status {
+                        let (glyph, fallback, color) = crate::icons::git_status(status);
+                        let glyph = status_glyph(glyph, fallback, width);
+                        line.push_str(&format!("\x1b[{color}m{}\x1b[{fg}m", fit(glyph, width)));
+                    } else {
+                        line.extend(std::iter::repeat_n(' ', width));
+                    }
+                }
                 let label = fit(&s.label, l.name_w as usize);
                 if s.kind == Kind::Info {
                     line.push_str(&format!("\x1b[3;{}m{label}\x1b[23;{fg}m", t.info_fg));
@@ -398,7 +439,7 @@ pub fn render(ui: &Ui, l: &Layout, items: &[Suggestion], selected: usize, scroll
                 }
             }
             None => {
-                let inner = l.icon_w + l.name_w + if l.desc_w > 0 { st.gap + l.desc_w } else { 0 };
+                let inner = l.icon_w + l.status_w + l.name_w + if l.desc_w > 0 { st.gap + l.desc_w } else { 0 };
                 line.push_str(&" ".repeat(inner as usize));
             }
         }
@@ -419,8 +460,9 @@ pub fn render(ui: &Ui, l: &Layout, items: &[Suggestion], selected: usize, scroll
     }
     if let Some(bd) = st.border {
         // Left out when it doesn't fit between the corners and one `─`.
-        let counter = Some(format!(" {}/{} ", selected + 1, n))
-            .filter(|c| n > h && selected < n && c.width() + 3 <= w)
+        let counter = (n > h && selected < n)
+            .then(|| format!(" {}/{} ", selected + 1, n))
+            .filter(|c| c.width() + 3 <= w)
             .unwrap_or_default();
         let fill = w.saturating_sub(2 + counter.width() + usize::from(!counter.is_empty()));
         let tail =
@@ -476,6 +518,7 @@ pub fn preview(ui: &Ui, cols: u16) -> String {
         description: desc.into(),
         kind,
         icon,
+        git_status: None,
         insert: String::new(),
         delete: 0,
         back: 0,
@@ -547,6 +590,7 @@ mod tests {
                 description: "2h ago".into(),
                 kind: Kind::Command,
                 icon: history.then_some(crate::spec::Icon::History),
+                git_status: None,
                 insert: String::new(),
                 delete: 0,
                 back: 0,
@@ -598,6 +642,7 @@ mod tests {
                 description: format!("description {i}"),
                 kind: Kind::Arg,
                 icon: None,
+                git_status: None,
                 insert: String::new(),
                 delete: 0,
                 back: 0,
@@ -618,6 +663,45 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn git_status_badges_keep_vertical_columns_aligned() {
+        use crate::spec::GitChange::{Added, Deleted, Modified};
+        assert_eq!(status_glyph("[+]", "A", 4), "[+]");
+        assert_eq!(status_glyph("[+]", "Ⓐ", 3), "Ⓐ");
+        assert_eq!(status_glyph("", "A", 4), "");
+        let badges = [(Added, "Ⓐ", "A", "32"), (Modified, "Ⓜ\u{fe0e}", "M", "33"), (Deleted, "Ⓓ", "D", "31")];
+        let mut items = items(7);
+        for (index, (change, ..)) in badges.iter().enumerate() {
+            items[2 * index].git_status = Some(GitStatus::new(*change, true));
+            items[2 * index + 1].git_status = Some(GitStatus::new(*change, false));
+        }
+        let mut ui = Ui { icons: "unicode".into(), descriptions: false, ..Ui::default() };
+        for icons in ["unicode", "none"] {
+            ui.icons = icons.into();
+            let at = |ui| layout(ui, &items, (30, 80), (2, 20), 0).unwrap();
+            let visible = at(&ui);
+            let rows = render(&ui, &visible, &items, 0, 0);
+            let theme = theme::resolve(&ui);
+            let column = |row: &str| strip(row).split_once("item").unwrap().0.width();
+            let glyphs = badges.iter().flat_map(|&(_, circled, plain, color)| [(circled, color), (plain, color)]);
+            for (index, (badge, color)) in glyphs.enumerate() {
+                let row = &rows[index + 1];
+                let fg = if index == 0 { &theme.sel_fg } else { &theme.fg };
+                assert!(row.contains(&format!("\x1b[{color}m{badge} \x1b[{fg}mitem{index}")), "{row:?}");
+                assert_eq!(column(row), column(&rows[7]));
+                assert_eq!(strip(row).width(), usize::from(visible.rect.width));
+            }
+            let mut hidden =
+                crate::config::Config::parse("[\"generator:git:add\"]\ngit_status_badges = false").unwrap();
+            hidden.ui.icons = icons.into();
+            let hidden_layout = at(&hidden.ui);
+            assert_eq!(hidden_layout.status_w, 0);
+            let rows = render(&hidden.ui, &hidden_layout, &items, 0, 0);
+            assert!(rows.iter().all(|row| !row.contains(['Ⓐ', 'Ⓜ', 'Ⓓ'])));
+            assert!(column(&rows[1]) < column(&render(&ui, &visible, &items, 0, 0)[1]));
+        }
     }
 
     #[test]
@@ -654,6 +738,8 @@ mod tests {
         assert!(relaxed[2].starts_with("│   item0      "));
         assert_eq!(rl.visible(), 8);
         assert!(lines.last().unwrap().starts_with('╰') && lines.last().unwrap().contains(" 3/20 "));
+        let loading = render(&ui, &l, &it, usize::MAX, 0);
+        assert!(!loading.last().unwrap().contains("/20"));
         for line in &lines {
             assert_eq!(line.width(), l.rect.width as usize, "{line:?}");
         }

@@ -308,7 +308,19 @@ match_fg = "214"           # also bg, fg, selected_fg, description_fg, border_fg
 folder = "📁"              # a glyph,
 git-branch = { color = "208" }               # a color,
 "*.rs" = { glyph = "🦀", color = "#dea584" }  # or both; by extension or file name too
+
+["generator:git:add"]
+git_status_badges = true                     # set false to hide all Git file and folder badges
+git-added = { color = "40" }                 # Git status badge color
+git-deleted = { color = "#f38ba8" }
+# git-modified = "\uF044"                     # replace the staged glyph with a Nerd Font glyph
 ```
+
+Git status badges show `A`, `M`, and `D` for unstaged changes. A circled letter means the file has
+staged changes and nothing left to stage. A folder gets a circled badge once all changes inside it
+are staged. In `["generator:git:add"]`, each status override customizes the staged glyph and
+the color shared by both variants. Use a text or Nerd Font glyph, or an empty string to hide that
+status. The same settings apply to older Git add and stage specs that use `git:unstaged`.
 
 With `toggle_only = true`, Lig keeps the popup closed while you type. Press the key in
 `keys.toggle` (`Ctrl+Space` by default) to open it; while open, suggestions continue to update
