@@ -151,10 +151,13 @@ fn follow_terminal(parser: &mut vt100::Parser, rows: u16, cols: u16, (row, col):
 /// terminals keep their content anchored to the cursor (scrolling it into or out of their
 /// scrollback) where vt100 only cuts or adds rows at the bottom. lig asks the terminal where its
 /// cursor is and scrolls the model by as much; shell output waits meanwhile, so both cursors are
-/// compared at the same point of the stream.
+/// compared at the same point of the stream. An image does it too: the terminal moved its cursor
+/// past it, and the model skipped it (see [`crate::images`]).
 struct Resync {
     /// The size the model is to get (`None`: it has it already).
     size: Option<(u16, u16)>,
+    /// An image was drawn: its rows are blank in the model.
+    image: bool,
     ask_at: Instant,
     /// When it was asked; the answer is awaited for [`CURSOR_REPORT_WAIT`].
     asked: Option<Instant>,
@@ -710,6 +713,7 @@ pub fn run(shell: PathBuf, login: bool) -> Result<i32> {
         shell_pty: pty_handle,
         parser,
         osc: OscFilter::default(),
+        images: Default::default(),
         editing: false,
         hidden: false,
         line: String::new(),
@@ -1138,6 +1142,7 @@ struct Session {
     shell_pty: Pty,
     parser: vt100::Parser,
     osc: OscFilter,
+    images: crate::images::Placements,
 
     // Shell state reported by the integration.
     /// The shell is editing a command line (from the prompt until Enter).
@@ -1536,6 +1541,7 @@ impl Session {
         {
             self.resync = Some(Resync {
                 size: Some((rows, cols)),
+                image: false,
                 ask_at: Instant::now(),
                 asked: None,
                 stale: false,
@@ -1669,7 +1675,28 @@ impl Session {
 
     // ------------------------------------------------------------ events
 
-    fn on_output(&mut self, data: &[u8]) {
+    fn on_output(&mut self, mut data: &[u8]) {
+        while let Some(end) = self.images.placed(data) {
+            self.on_output_part(&data[..end]);
+            data = &data[end..];
+            // On a pager's screen lig draws nothing: no need to know.
+            if self.startup_cursor.is_none() && self.resync.is_none() && !self.parser.screen().alternate_screen() {
+                self.resync = Some(Resync {
+                    size: None,
+                    image: true,
+                    ask_at: Instant::now(),
+                    asked: None,
+                    stale: false,
+                    shell_reply_until: None,
+                    held: data.to_vec(),
+                });
+                return;
+            }
+        }
+        self.on_output_part(data);
+    }
+
+    fn on_output_part(&mut self, data: &[u8]) {
         let mut fwd = Vec::with_capacity(data.len());
         let mut msgs = vec![];
         self.osc.feed(data, &mut fwd, &mut msgs);
@@ -1777,6 +1804,7 @@ impl Session {
         if pager && !self.parser.screen().alternate_screen() && std::mem::take(&mut self.normal_unsynced) {
             self.resync = Some(Resync {
                 size: None,
+                image: false,
                 ask_at: Instant::now(),
                 asked: None,
                 stale: false,
@@ -2780,6 +2808,7 @@ impl Session {
             None => {
                 self.resync = Some(Resync {
                     size: Some((rows, cols)),
+                    image: false,
                     ask_at,
                     asked: None,
                     stale: false,
@@ -2866,16 +2895,29 @@ impl Session {
         let (row, col) = self.parser.screen().cursor_position();
         // Without an answer, assume what most terminals do: scroll just enough to keep the cursor on screen.
         let (row, col) = report.map_or((row, col), |(r, c)| (r - 1, c - 1));
-        let shift = follow_terminal(&mut self.parser, rows, cols, (row.min(rows - 1), col.min(cols - 1)));
-        crate::log(&format!("resized to {rows}x{cols}: content moved {shift} rows (reported: {})", report.is_some()));
+        let (row, col) = (row.min(rows - 1), col.min(cols - 1));
+        let shift = if r.image && r.size.is_none() && row >= self.parser.screen().cursor_position().0 {
+            // The image took the rows down to the cursor; text above it stayed. If it scrolled
+            // the screen, by how much is unknown, but so are the rows above now (below).
+            self.parser.process(format!("\x1b[{};{}H", row + 1, col + 1).as_bytes());
+            0
+        } else {
+            follow_terminal(&mut self.parser, rows, cols, (row, col))
+        };
+        crate::log(&format!(
+            "{} {rows}x{cols}: content moved {shift} rows, cursor at {row},{col} (reported: {})",
+            if r.image { "image drawn at" } else { "resized to" },
+            report.is_some()
+        ));
         if let Some(prompt) = &mut self.prompt_end {
             prompt.row = (i32::from(prompt.row) - shift).clamp(0, i32::from(rows) - 1) as u16;
         }
         self.drawn = self.drawn.and_then(|rect| shifted(rect, shift, rows));
         self.shown = self.shown.and_then(|rect| shifted(rect, shift, rows));
-        if shift < 0 || cols != old_cols {
-            // Rows above came back from the terminal's scrollback or were rewrapped: unknown now
-            // (`known_from` keeps this to the rows above the cursor).
+        if shift < 0 || cols != old_cols || r.image {
+            // Rows above came back from the terminal's scrollback, were rewrapped, or hold an
+            // image (which hides a popup drawn there): unknown now (`known_from` keeps this to
+            // the rows above the cursor).
             self.unknown_rows = u16::MAX;
         }
         self.mark_dirty();

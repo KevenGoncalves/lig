@@ -7,6 +7,7 @@ mod exec;
 mod help;
 mod history;
 mod icons;
+mod images;
 mod keys;
 #[cfg(target_os = "linux")]
 mod mirror;
