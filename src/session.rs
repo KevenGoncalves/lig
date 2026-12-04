@@ -862,16 +862,18 @@ fn push_typed(typed: &mut Option<String>, key: &Key) {
     }
 }
 
-/// Whether Enter picks the selected suggestion instead of running the line.
-/// `auto`: unless the word already equals a suggestion; `after-space`: only after a space;
-/// `always`: while the popup is open. A navigated selection is always picked; except with
-/// `always`, the Enter right after a pick runs the line.
+/// Whether `key` toggles the popup. A key bound to both next and toggle (Tab, for some)
+/// opens a closed popup and moves through an open one.
 fn toggle_on_key(bindings: &Bindings, key: &Key, popup_open: bool) -> bool {
     let action = bindings.action(key);
     (!popup_open && action == Some(Action::Next) && bindings.has_action(key, Action::Toggle))
         || action == Some(Action::Toggle)
 }
 
+/// Whether Enter picks the selected suggestion instead of running the line.
+/// `auto`: unless the word already equals a suggestion; `after-space`: only after a space;
+/// `always`: while the popup is open. A navigated selection is always picked; except with
+/// `always`, the Enter right after a pick runs the line.
 fn enter_accepts(mode: &str, word_empty: bool, complete: bool, navigated: bool, just_accepted: bool) -> bool {
     match mode {
         "never" => false,
