@@ -144,6 +144,33 @@ pub struct Meta {
 pub struct SuggestionDef {
     pub meta: Meta,
     pub kind: Option<Kind>,
+    pub git_status: Option<GitStatus>,
+    /// A rename's original path contributes to its old folder without appearing as a file.
+    pub git_folder_only: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitChange {
+    Added,
+    Modified,
+    Deleted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GitStatus {
+    pub change: GitChange,
+    pub staged: bool,
+}
+
+impl GitStatus {
+    pub const fn new(change: GitChange, staged: bool) -> Self {
+        Self { change, staged }
+    }
+
+    pub fn combine(self, other: Self) -> Self {
+        let change = if self.change == other.change { self.change } else { GitChange::Modified };
+        Self::new(change, self.staged && other.staged)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -516,7 +543,7 @@ pub fn arg(name: &str) -> Arg {
 }
 
 pub fn sug(name: impl Into<String>) -> SuggestionDef {
-    SuggestionDef { meta: Meta { names: vec![name.into()], ..Default::default() }, kind: None }
+    SuggestionDef { meta: Meta { names: vec![name.into()], ..Default::default() }, ..Default::default() }
 }
 
 pub fn gen_fn(id: &str, f: impl Fn(&GenCtx) -> Vec<SuggestionDef> + Send + Sync + 'static) -> Generator {
@@ -978,8 +1005,11 @@ fn suggestion(v: &Value) -> Option<SuggestionDef> {
         Value::String(s) => Some(sug(s.clone())),
         Value::Object(_) => {
             let meta = meta(v);
-            (!meta.names.is_empty())
-                .then(|| SuggestionDef { meta, kind: v.get("type").and_then(Value::as_str).and_then(kind_from_str) })
+            (!meta.names.is_empty()).then(|| SuggestionDef {
+                meta,
+                kind: v.get("type").and_then(Value::as_str).and_then(kind_from_str),
+                ..Default::default()
+            })
         }
         _ => None,
     }

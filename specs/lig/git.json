@@ -131,7 +131,7 @@
         "template": "filepaths",
         "generators": [
           {
-            "builtin": "git:unstaged"
+            "builtin": "git:add"
           }
         ]
       }
