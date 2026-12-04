@@ -16,4 +16,6 @@ use windows as imp;
 pub use imp::parent;
 #[cfg(target_os = "macos")]
 pub use imp::{argv, foreground, identity};
+#[cfg(unix)]
+pub use imp::{children, pgrp};
 pub use imp::{cwd, executable, foreign_program};

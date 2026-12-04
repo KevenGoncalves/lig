@@ -45,6 +45,12 @@ pub fn foreign_program(shell: u32, tty: &Path) -> bool {
     false
 }
 
+/// The process group the process is in.
+pub fn pgrp(pid: u32) -> Option<u32> {
+    let stat = crate::procfs::stat(pid)?;
+    crate::procfs::stat_fields(&stat)?.get(2)?.parse().ok()
+}
+
 pub fn children(pid: u32) -> Vec<u32> {
     std::fs::read_dir(format!("/proc/{pid}/task"))
         .into_iter()

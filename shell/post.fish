@@ -129,6 +129,24 @@ if status is-interactive; and test -z "$LIG_DISABLE"; and test -n "$LIG_TTY"; an
         commandline --function repaint
     end
 
+    # Program resume (behavior.program_resume): lig, started to resume a program, types
+    # ` _lig_resume` at the first prompt. The arguments come from a file, each ended by a NUL,
+    # so none is read as shell code; `command` runs the program, never a function or builtin.
+    set -g __lig_resume_file
+    if set -q LIG_RESUME_FILE
+        set __lig_resume_file $LIG_RESUME_FILE
+        set -e LIG_RESUME_FILE
+    end
+    function _lig_resume
+        set -l f $__lig_resume_file
+        set -g __lig_resume_file
+        test -n "$f"; and test -r "$f"; or return 1
+        set -l a (string split0 < $f)
+        command rm -f -- $f
+        test (count $a) -gt 0; or return 1
+        command $a
+    end
+
     # Ghostty's prompt marks (OSC 133) tell it the shell is idle, so closing it needs no confirmation.
     if set -q LIG_GHOSTTY
         set -e LIG_GHOSTTY

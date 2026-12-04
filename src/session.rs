@@ -501,13 +501,17 @@ impl StartupCursor {
     }
 }
 
-/// Replace this process with the plain shell (used when lig can't run).
+/// Replace this process with the plain shell (used when lig can't run), with the terminal's
+/// program resume token, which `main` took out of lig's environment.
 #[cfg(unix)]
-fn exec_shell(shell: &Path, login: bool) -> ! {
+fn exec_shell(shell: &Path, login: bool, token: Option<&str>) -> ! {
     use std::os::unix::process::CommandExt;
     let mut c = std::process::Command::new(shell);
     if login {
         c.arg("-l");
+    }
+    if let Some(token) = token {
+        c.env("OSC7577_TOKEN", token);
     }
     let err = c.env("LIG_DISABLE", "1").exec();
     eprintln!("lig: cannot run {}: {err}", shell.display());
@@ -516,8 +520,12 @@ fn exec_shell(shell: &Path, login: bool) -> ! {
 
 /// Run the plain shell in this console and exit with its status (Windows can't replace a process).
 #[cfg(windows)]
-fn exec_shell(shell: &Path, _login: bool) -> ! {
-    match std::process::Command::new(shell).env("LIG_DISABLE", "1").status() {
+fn exec_shell(shell: &Path, _login: bool, token: Option<&str>) -> ! {
+    let mut c = std::process::Command::new(shell);
+    if let Some(token) = token {
+        c.env("OSC7577_TOKEN", token);
+    }
+    match c.env("LIG_DISABLE", "1").status() {
         Ok(st) => std::process::exit(st.code().unwrap_or(1)),
         Err(err) => {
             eprintln!("lig: cannot run {}: {err}", shell.display());
@@ -582,6 +590,97 @@ fn insertion_bytes(transport: InsertionTransport, fish: bool, file: &Path, paylo
     }
 }
 
+/// What lig types at the first prompt to run the program it was started to resume: the shell
+/// integration's function, which reads the program's arguments from `LIG_RESUME_FILE` (never as
+/// shell code). The leading space keeps it out of the history.
+const RESUME_LINE: &[u8] = b" _lig_resume\r";
+
+/// Where the program lig was started to resume stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResumeLine {
+    None,
+    /// To type at the first prompt.
+    Waiting,
+    /// Typed: it runs until the line finishes.
+    Running,
+}
+
+/// lig's side of program resume (OSC 7577) when `behavior.program_resume` is on and the
+/// terminal gave a token: records go out under lig's pid, as `lig shell … -- <argv>`.
+#[cfg(unix)]
+fn program_relay(shell: &Path, login: bool, resumed: bool, token: Option<&str>) -> Option<crate::resume::Relay> {
+    let outer = token?.to_string();
+    let pid = std::process::id();
+    let exe = crate::process::executable(pid).or_else(|| std::env::current_exe().ok())?;
+    let mut prefix = vec![exe.to_str()?.to_string(), "shell".into(), "--shell".into(), shell.to_str()?.to_string()];
+    if login {
+        prefix.push("--login".into());
+    }
+    prefix.push("--".into());
+    Some(crate::resume::Relay::new(outer, crate::resume::token()?, pid, prefix, resumed))
+}
+
+#[cfg(windows)]
+fn program_relay(_: &Path, _: bool, _: bool, _: Option<&str>) -> Option<crate::resume::Relay> {
+    None
+}
+
+/// The processes under lig's shell, for program resume.
+struct ShellTree(Option<u32>);
+
+impl ShellTree {
+    fn children(pid: u32) -> Vec<u32> {
+        #[cfg(unix)]
+        return crate::process::children(pid);
+        #[cfg(windows)]
+        {
+            let _ = pid;
+            vec![]
+        }
+    }
+
+    fn pgrp(pid: u32) -> Option<u32> {
+        #[cfg(unix)]
+        return crate::process::pgrp(pid);
+        #[cfg(windows)]
+        {
+            let _ = pid;
+            None
+        }
+    }
+}
+
+impl crate::resume::Tree for ShellTree {
+    fn inside(&self, pid: u32) -> bool {
+        self.0.is_some_and(|shell| pid == shell || self.descends(pid, shell))
+    }
+
+    fn descends(&self, pid: u32, ancestor: u32) -> bool {
+        let mut todo = Self::children(ancestor);
+        let mut seen = 0;
+        while let Some(p) = todo.pop() {
+            seen += 1;
+            if p == pid {
+                return true;
+            }
+            if seen < 10_000 {
+                todo.extend(Self::children(p));
+            }
+        }
+        false
+    }
+
+    fn cwd(&self, pid: u32) -> Option<String> {
+        crate::process::cwd(pid)?.to_str().map(str::to_string)
+    }
+
+    fn shell_jobs(&self) -> Vec<u32> {
+        let Some(shell) = self.0 else { return vec![] };
+        let group = Self::pgrp(shell);
+        Self::children(shell).into_iter().filter(|&p| Self::pgrp(p).is_some_and(|g| Some(g) != group)).collect()
+    }
+}
+
 /// PowerShell's integration (see shell/lig.ps1), run after its profile.
 const PWSH_INIT: &str = include_str!("../shell/lig.ps1");
 
@@ -605,9 +704,11 @@ fn shell_command(shell: &Path, login: bool) -> pty::Command {
     cmd
 }
 
-pub fn run(shell: PathBuf, login: bool) -> Result<i32> {
+/// Run `shell` inside lig; `resume`: a program for it to run at its first prompt; `token`: the
+/// terminal's program resume token.
+pub fn run(shell: PathBuf, login: bool, resume: Vec<String>, token: Option<String>) -> Result<i32> {
     if !term::is_terminal() {
-        exec_shell(&shell, login);
+        exec_shell(&shell, login, token.as_deref());
     }
     let (rows, cols) = term::size().unwrap_or((24, 80));
     // bash, fish, nu and PowerShell read accepted completions from this file.
@@ -615,12 +716,32 @@ pub fn run(shell: PathBuf, login: bool) -> Result<i32> {
         Ok(dir) => dir,
         Err(e) => {
             eprintln!("lig: {e}; starting the shell without lig");
-            exec_shell(&shell, login);
+            exec_shell(&shell, login, token.as_deref());
         }
     };
     let insert_file = runtime.join(format!("lig-{}.insert", std::process::id()));
     let query_file = insert_file.with_extension("query");
+    let cfg = Config::load();
     let mut cmd = shell_command(&shell, login);
+    // Program resume: zsh, bash and fish have the function that runs the program.
+    let resumable = matches!(shell_name(&shell).as_str(), "zsh" | "bash" | "fish");
+    let relay = (resumable && cfg.behavior.program_resume)
+        .then(|| program_relay(&shell, login, !resume.is_empty(), token.as_deref()))
+        .flatten();
+    // Without lig's own, the shell gets the terminal's token, as it would without lig.
+    if let Some(token) = relay.as_ref().map(|r| &r.inner).or(token.as_ref()) {
+        cmd.env("OSC7577_TOKEN", token);
+    }
+    // The program's arguments, each ended by a NUL (none has control characters).
+    let resume_file = (!resume.is_empty() && resumable).then(|| insert_file.with_extension("resume")).filter(|file| {
+        let data: Vec<u8> = resume.iter().flat_map(|a| a.bytes().chain([0])).collect();
+        std::fs::write(file, data).is_ok()
+    });
+    if let Some(file) = &resume_file {
+        cmd.env("LIG_RESUME_FILE", file);
+    } else if !resume.is_empty() {
+        crate::log(&format!("resume: cannot run {resume:?} in {}", shell.display()));
+    }
     #[cfg(target_os = "macos")]
     if let (Ok(session), Ok(pane)) = (std::env::var("ZELLIJ_SESSION_NAME"), std::env::var("ZELLIJ_PANE_ID")) {
         cmd.env(crate::mirror::PANE_OWNER_ENV, crate::mirror::pane_owner(&session, &pane));
@@ -631,7 +752,7 @@ pub fn run(shell: PathBuf, login: bool) -> Result<i32> {
         Ok(spawned) => spawned,
         Err(e) => {
             eprintln!("lig: starting {} failed: {e:#}", shell.display());
-            exec_shell(&shell, login);
+            exec_shell(&shell, login, token.as_deref());
         }
     };
     let tty = pty_handle.tty_name();
@@ -649,7 +770,6 @@ pub fn run(shell: PathBuf, login: bool) -> Result<i32> {
     let raw = term::RawMode::enable()?;
     crate::log(&format!("startup shell={} size={rows}x{cols} origin=async", shell.display()));
     let parser = vt100::Parser::new(rows, cols, usize::from(rows));
-    let cfg = Config::load();
     crate::icons::set_overrides(&cfg.icons);
 
     let (tx, rx) = unbounded::<Event>();
@@ -712,8 +832,11 @@ pub fn run(shell: PathBuf, login: bool) -> Result<i32> {
         pty: writer,
         shell_pty: pty_handle,
         parser,
-        osc: OscFilter::default(),
+        osc: OscFilter::new(relay.is_some()),
         images: Default::default(),
+        relay,
+        resume_line: if resume_file.is_some() { ResumeLine::Waiting } else { ResumeLine::None },
+        resume_file,
         editing: false,
         hidden: false,
         line: String::new(),
@@ -768,6 +891,9 @@ pub fn run(shell: PathBuf, login: bool) -> Result<i32> {
     s.clear_popup();
     let _ = std::fs::remove_file(&s.insert_file);
     let _ = std::fs::remove_file(&s.query_file);
+    if let Some(file) = &s.resume_file {
+        let _ = std::fs::remove_file(file);
+    }
     drop(raw);
     Ok(s.shell_pty.wait())
 }
@@ -1151,6 +1277,12 @@ struct Session {
     parser: vt100::Parser,
     osc: OscFilter,
     images: crate::images::Placements,
+    /// Program resume (see resume.rs), with `behavior.program_resume` on.
+    relay: Option<crate::resume::Relay>,
+    /// The program lig was started to resume, run at the first prompt.
+    resume_line: ResumeLine,
+    /// Its arguments, for the shell to read (and remove).
+    resume_file: Option<PathBuf>,
 
     // Shell state reported by the integration.
     /// The shell is editing a command line (from the prompt until Enter).
@@ -1708,10 +1840,52 @@ impl Session {
         let mut fwd = Vec::with_capacity(data.len());
         let mut msgs = vec![];
         self.osc.feed(data, &mut fwd, &mut msgs);
+        if self.relay.is_some() || self.resume_line != ResumeLine::None {
+            self.program_resume(&mut fwd, &mut msgs);
+        }
         if let Some(probe) = &mut self.startup_cursor {
             (fwd, msgs) = probe.output.gate(fwd, msgs);
         }
         self.on_filtered_output(fwd, msgs);
+    }
+
+    /// Program resume: a report from inside goes on to the terminal as lig's, where it was in
+    /// the output; a prompt drops the record of a program that ended; the first prompt runs
+    /// the program lig was started to resume.
+    fn program_resume(&mut self, fwd: &mut Vec<u8>, msgs: &mut Vec<(usize, Msg)>) {
+        let tree = ShellTree(self.shell_pid);
+        let now = crate::resume::now();
+        let local = self.remote.is_none();
+        let mut out = Vec::with_capacity(fwd.len());
+        let (mut from, mut kept) = (0, vec![]);
+        for (pos, m) in std::mem::take(msgs) {
+            let report = match (&m, self.resume_line) {
+                (Msg::Resume(body), _) if local => self.relay.as_mut().and_then(|r| r.report(body, now, &tree)),
+                (Msg::Cwd(_), ResumeLine::None) if local => self.relay.as_mut().and_then(|r| r.at_prompt(now, &tree)),
+                (Msg::Buffer { .. } | Msg::PromptEnd | Msg::Ready { .. }, ResumeLine::Waiting) => {
+                    crate::log("resume: running the program at the first prompt");
+                    self.resume_line = ResumeLine::Running;
+                    self.write_pty(RESUME_LINE);
+                    None
+                }
+                (Msg::Finish, ResumeLine::Running) => {
+                    self.resume_line = ResumeLine::None;
+                    None
+                }
+                _ => None,
+            };
+            if let Some(bytes) = report {
+                out.extend_from_slice(&fwd[from..pos]);
+                out.extend_from_slice(&bytes);
+                from = pos;
+            }
+            if !matches!(m, Msg::Resume(_)) {
+                kept.push((pos + out.len() - from, m));
+            }
+        }
+        out.extend_from_slice(&fwd[from..]);
+        *fwd = out;
+        *msgs = kept;
     }
 
     /// Child output after private shell messages have been removed and any
@@ -2129,6 +2303,8 @@ impl Session {
             }
             Msg::Remote { pid, control, dest, mosh } => self.start_remote(pid, control, dest, mosh),
             Msg::RemoteEnd => self.end_remote(),
+            // Handled with the output (`program_resume`).
+            Msg::Resume(_) => {}
         }
         self.mark_dirty();
     }

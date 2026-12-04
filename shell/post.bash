@@ -173,6 +173,29 @@ if [[ $- == *i* && -z "$LIG_DISABLE" && -n "$LIG_TTY" && "$LIG_TTY" == "$(tty)" 
   }
   bind -x '"\e[9148~": __lig_complete'
 
+  # Program resume (behavior.program_resume): lig, started to resume a program, types
+  # ` _lig_resume` at the first prompt. The arguments come from a file, each ended by a NUL, so
+  # none is read as shell code; the program runs by its path, never a function or builtin.
+  __lig_resume_file=$LIG_RESUME_FILE
+  unset LIG_RESUME_FILE
+  _lig_resume() {
+    local f=$__lig_resume_file x p h
+    local -a a=()
+    __lig_resume_file=
+    # Its line stays out of the history (with ignorespace it already is); by number for bash 3.
+    h=$(HISTTIMEFORMAT= builtin history 1)
+    [[ $h =~ ^\ *([0-9]+)\*?\ +\ _lig_resume$ ]] && builtin history -d "${BASH_REMATCH[1]}"
+    [[ -n $f && -r $f ]] || return 1
+    while IFS= read -r -d '' x; do a+=("$x"); done <"$f"
+    command rm -f -- "$f"
+    (( ${#a[@]} )) || return 1
+    p=${a[0]}
+    if [[ $p != */* ]]; then
+      p=$(builtin type -P -- "$p") || { printf 'bash: %s: command not found\n' "${a[0]}" >&2; return 127; }
+    fi
+    "$p" "${a[@]:1}"
+  }
+
   # Ghostty's prompt marks (OSC 133) tell it the shell is idle, so closing it needs no confirmation.
   if [[ -n $LIG_GHOSTTY ]]; then
     unset LIG_GHOSTTY

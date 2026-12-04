@@ -177,6 +177,25 @@ if [[ -o interactive && -z "$LIG_DISABLE" && -n "$LIG_TTY" && "$LIG_TTY" == "$TT
   builtin bindkey -M viins '\e[9148~' _lig_ask
   builtin bindkey -M vicmd '\e[9148~' _lig_ask
 
+  # Program resume (behavior.program_resume): lig, started to resume a program, types
+  # ` _lig_resume` at the first prompt. The arguments come from a file, each ended by a NUL, so
+  # none is read as shell code; `command` runs the program, never a function or builtin.
+  typeset -g _lig_resume_file=$LIG_RESUME_FILE
+  builtin unset LIG_RESUME_FILE
+  _lig_resume() {
+    builtin emulate -L zsh
+    local f=$_lig_resume_file c
+    _lig_resume_file=
+    [[ -n $f && -r $f ]] || return 1
+    c=$(<$f)
+    command rm -f -- $f
+    local -a a=("${(@0)c%$'\0'}")
+    command "${a[@]}"
+  }
+  # Its line stays out of the history.
+  _lig_resume_history() { [[ $1 != $' _lig_resume\n' ]] }
+  [[ -n $_lig_resume_file ]] && zshaddhistory_functions+=(_lig_resume_history)
+
   # Ghostty's prompt marks (OSC 133) tell it the shell is idle, so closing it needs no confirmation.
   if [[ -n $LIG_GHOSTTY ]]; then
     builtin unset LIG_GHOSTTY

@@ -28,6 +28,7 @@ mod process;
 mod procfs;
 mod pty;
 mod remote;
+mod resume;
 mod session;
 mod spec;
 mod specs;
@@ -74,6 +75,10 @@ enum Cmd {
         /// Spaces added by the re-exec: room for the mirrored argv
         #[arg(hide = true, value_parser = parse_pad)]
         pad: Option<String>,
+        /// A program for the shell to run at its first prompt (program resume, see
+        /// `behavior.program_resume`)
+        #[arg(last = true, value_name = "PROGRAM")]
+        resume: Vec<String>,
     },
     /// Print shell integration code for fish, zsh, bash, nu or PowerShell
     Init {
@@ -1249,7 +1254,7 @@ const ARGV_PAD: usize = 4096;
 #[cfg(unix)]
 fn needs_reexec(args: &[std::ffi::OsString], no_mirror: bool) -> bool {
     use std::os::unix::ffi::OsStrExt;
-    let padded = args.iter().skip(2).any(|a| !a.is_empty() && a.as_bytes().iter().all(|&b| b == b' '));
+    let padded = args.get(2).is_some_and(|a| !a.is_empty() && a.as_bytes().iter().all(|&b| b == b' '));
     !no_mirror && args.get(1).is_some_and(|a| a == "shell") && !padded
 }
 
@@ -1265,7 +1270,13 @@ fn main() -> Result<()> {
         } else {
             std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&args[0]))
         };
-        let err = std::process::Command::new(exe).arg0(&args[0]).args(&args[1..]).arg(" ".repeat(ARGV_PAD)).exec();
+        // Right after `shell`: anything after `--` is the program to resume.
+        let err = std::process::Command::new(exe)
+            .arg0(&args[0])
+            .arg(&args[1])
+            .arg(" ".repeat(ARGV_PAD))
+            .args(&args[2..])
+            .exec();
         log(&format!("mirror: re-exec with argv padding failed: {err}; continuing unpadded"));
     }
     let cli = Cli::parse();
@@ -1281,7 +1292,7 @@ fn main() -> Result<()> {
             let path = process::executable(pid).context("cannot resolve shell executable")?;
             println!("{}", path.display());
         }
-        Cmd::Shell { shell, login, pad } => {
+        Cmd::Shell { shell, login, pad, resume } => {
             if pad.is_some() {
                 // The /proc/self/exe re-exec names the process "exe"; restore "lig" before spawning threads.
                 // SAFETY: PR_SET_NAME reads a NUL-terminated string of at most 16 bytes.
@@ -1290,8 +1301,13 @@ fn main() -> Result<()> {
                     libc::prctl(libc::PR_SET_NAME, c"lig".as_ptr())
                 };
             }
+            // The terminal's program resume token: the shell gets it, or lig's own (see
+            // resume.rs); nothing else lig starts does. Taken before lig starts threads.
+            let token = std::env::var("OSC7577_TOKEN").ok().filter(|t| !t.is_empty());
+            // SAFETY: no other threads exist yet.
+            unsafe { std::env::remove_var("OSC7577_TOKEN") };
             icons::detect_in_background();
-            let code = session::run(shell.unwrap_or_else(default_shell), login)?;
+            let code = session::run(shell.unwrap_or_else(default_shell), login, resume, token)?;
             std::process::exit(code);
         }
         Cmd::Init { shell, part } => print!("{}", init_script(shell, part)),
@@ -1443,7 +1459,7 @@ mod shell_tests {
     #[test]
     fn shell_pad_accepts_only_spaces() {
         let pad = " ".repeat(4096);
-        assert!(Cli::try_parse_from(["lig", "shell", "--shell", "/usr/bin/zsh", pad.as_str()]).is_ok());
+        assert!(Cli::try_parse_from(["lig", "shell", pad.as_str(), "--shell", "/usr/bin/zsh"]).is_ok());
         assert!(Cli::try_parse_from(["lig", "shell"]).is_ok());
         assert!(Cli::try_parse_from(["lig", "shell", "typo"]).is_err());
         assert!(Cli::try_parse_from(["lig", "shell", " x "]).is_err());
@@ -1453,8 +1469,22 @@ mod shell_tests {
     #[test]
     fn needs_reexec_false_when_padded() {
         let pad = " ".repeat(4096);
-        let a = os(&["lig", "shell", "--shell", "/usr/bin/zsh", &pad]);
+        let a = os(&["lig", "shell", &pad, "--shell", "/usr/bin/zsh"]);
         assert!(!needs_reexec(&a, false));
+        // A program to resume may have an argument of spaces: that's not the pad.
+        let a = os(&["lig", "shell", "--shell", "/usr/bin/zsh", "--", "printf", "  "]);
+        assert!(needs_reexec(&a, false));
+    }
+
+    #[test]
+    fn shell_takes_a_program_to_resume_after_the_pad_and_options() {
+        let pad = " ".repeat(4096);
+        let args = ["lig", "shell", pad.as_str(), "--shell", "/bin/zsh", "--login", "--", "nvim", "-S", "--", ""];
+        let Cmd::Shell { shell, login, pad: p, resume } = Cli::try_parse_from(args).unwrap().cmd else { panic!() };
+        assert_eq!((shell.unwrap(), login, p.is_some()), (PathBuf::from("/bin/zsh"), true, true));
+        assert_eq!(resume, ["nvim", "-S", "--", ""]);
+        let Cmd::Shell { resume, .. } = Cli::try_parse_from(["lig", "shell"]).unwrap().cmd else { panic!() };
+        assert!(resume.is_empty());
     }
 
     #[test]

@@ -267,6 +267,10 @@ pub struct Behavior {
     pub help_timeout_ms: u64,
     /// Never run `<command> --help` for these.
     pub help_skip: Vec<String>,
+    /// Program resume (OSC 7577, Rex): lig takes the resume reports of the programs in its
+    /// shell (Neovim…) and reports them to the terminal as its own, so a restored tab starts lig
+    /// and its shell runs the program at the first prompt. zsh, bash and fish.
+    pub program_resume: bool,
 }
 
 impl Default for Ui {
@@ -349,6 +353,7 @@ impl Default for Behavior {
             help_parsing: true,
             help_timeout_ms: 2000,
             help_skip: vec![],
+            program_resume: false,
         }
     }
 }

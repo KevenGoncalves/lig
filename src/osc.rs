@@ -20,6 +20,10 @@
 //!   `Y`                    that `lig ssh` ended
 
 const PREFIX: &[u8] = b"\x1b]6973;";
+/// A program resume report (OSC 7577), see `resume.rs`.
+const RESUME_PREFIX: &[u8] = b"\x1b]7577;";
+/// An unterminated resume report longer than this isn't one: pass it through.
+const MAX_RESUME: usize = 4096;
 /// An unterminated message longer than this isn't ours: pass it through.
 const MAX_PENDING: usize = 1 << 20;
 
@@ -75,6 +79,8 @@ pub enum Msg {
         mosh: bool,
     },
     RemoteEnd,
+    /// A program resume report's body (OSC 7577), taken out only with `OscFilter::new(true)`.
+    Resume(String),
 }
 
 /// Removes our messages from the output; keeps state across reads, since a
@@ -82,9 +88,15 @@ pub enum Msg {
 #[derive(Default)]
 pub struct OscFilter {
     pending: Vec<u8>,
+    /// Also take program resume reports (OSC 7577) out, as [`Msg::Resume`].
+    resume: bool,
 }
 
 impl OscFilter {
+    pub fn new(resume: bool) -> Self {
+        OscFilter { resume, ..Default::default() }
+    }
+
     /// Bytes held back waiting for the rest of a possible message.
     pub fn take_pending(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.pending)
@@ -95,6 +107,7 @@ impl OscFilter {
     pub fn feed(&mut self, data: &[u8], out: &mut Vec<u8>, msgs: &mut Vec<(usize, Msg)>) {
         let mut buf = std::mem::take(&mut self.pending);
         buf.extend_from_slice(data);
+        let prefixes: &[&[u8]] = if self.resume { &[PREFIX, RESUME_PREFIX] } else { &[PREFIX] };
         let mut i = 0;
         while i < buf.len() {
             let Some(off) = buf[i..].iter().position(|&b| b == 0x1b) else {
@@ -104,18 +117,25 @@ impl OscFilter {
             let j = i + off;
             out.extend_from_slice(&buf[i..j]);
             let rest = &buf[j..];
-            if rest.len() < PREFIX.len() && PREFIX.starts_with(rest) {
+            if prefixes.iter().any(|p| rest.len() < p.len() && p.starts_with(rest)) {
                 self.pending = rest.to_vec();
                 return;
             }
-            if !rest.starts_with(PREFIX) {
+            let Some(&prefix) = prefixes.iter().find(|p| rest.starts_with(p)) else {
                 out.push(0x1b);
                 i = j + 1;
                 continue;
-            }
-            let body = &rest[PREFIX.len()..];
+            };
+            let resume = prefix == RESUME_PREFIX;
+            let body = &rest[prefix.len()..];
+            let max = if resume { MAX_RESUME } else { MAX_PENDING };
             match body.iter().position(|&b| b == 0x07 || b == 0x1b) {
-                None if rest.len() < MAX_PENDING => {
+                // A resume report ends with ESC \ as often as BEL: wait for the byte after ESC.
+                Some(k) if resume && body[k] == 0x1b && k + 1 == body.len() => {
+                    self.pending = rest.to_vec();
+                    return;
+                }
+                None if rest.len() < max => {
                     self.pending = rest.to_vec();
                     return;
                 }
@@ -124,11 +144,21 @@ impl OscFilter {
                     break;
                 }
                 Some(k) => {
-                    if let Some(m) = parse(&body[..k]) {
+                    let msg = if resume {
+                        std::str::from_utf8(&body[..k]).ok().map(|b| Msg::Resume(b.to_string()))
+                    } else {
+                        parse(&body[..k])
+                    };
+                    if let Some(m) = msg {
                         msgs.push((out.len(), m));
                     }
-                    // A stray ESC ends the sequence but stays in the stream.
-                    i = j + PREFIX.len() + k + usize::from(body[k] == 0x07);
+                    // A stray ESC ends the sequence but stays in the stream; ESC \ is the end.
+                    let end = match body[k] {
+                        0x07 => 1,
+                        _ if resume && body.get(k + 1) == Some(&b'\\') => 2,
+                        _ => 0,
+                    };
+                    i = j + prefix.len() + k + end;
                 }
             }
         }
@@ -359,5 +389,32 @@ mod tests {
         assert_eq!(out, b"q");
         f.feed(b"[A", &mut out, &mut msgs);
         assert_eq!(out, b"q\x1b[A");
+    }
+
+    #[test]
+    fn resume_reports_come_out_only_when_asked_split_anywhere() {
+        let stream = "a\x1b]7577;pid=1:clear=1\x1b\\b\x1b]7577;pid=2\x07c\x1b]6973;F\x07d";
+        let run = |resume: bool| {
+            let mut f = OscFilter { resume, ..Default::default() };
+            let (mut out, mut msgs) = (vec![], vec![]);
+            for byte in stream.as_bytes() {
+                f.feed(&[*byte], &mut out, &mut msgs);
+            }
+            (String::from_utf8(out).unwrap(), msgs)
+        };
+        let (out, msgs) = run(true);
+        assert_eq!(out, "abcd");
+        assert_eq!(
+            msgs,
+            vec![(1, Msg::Resume("pid=1:clear=1".into())), (2, Msg::Resume("pid=2".into())), (3, Msg::Finish)]
+        );
+        let (out, msgs) = run(false);
+        assert_eq!(out, "a\x1b]7577;pid=1:clear=1\x1b\\b\x1b]7577;pid=2\x07cd");
+        assert_eq!(msgs, vec![(out.len() - 1, Msg::Finish)]);
+        // A report that never ends isn't held back for long.
+        let mut f = OscFilter { resume: true, ..Default::default() };
+        let (mut out, mut msgs) = (vec![], vec![]);
+        f.feed(format!("\x1b]7577;{}", "x".repeat(MAX_RESUME)).as_bytes(), &mut out, &mut msgs);
+        assert_eq!(out.len(), MAX_RESUME + RESUME_PREFIX.len());
     }
 }

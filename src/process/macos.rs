@@ -128,6 +128,11 @@ pub fn children(pid: u32) -> Vec<u32> {
     pids.into_iter().take(n.max(0) as usize).filter_map(|p| u32::try_from(p).ok().filter(|&p| p > 0)).collect()
 }
 
+/// The process group the process is in.
+pub fn pgrp(pid: u32) -> Option<u32> {
+    bsd(pid).map(|i| i.pbi_pgid)
+}
+
 pub fn foreground(pid: u32) -> Option<u32> {
     bsd(pid).map(|i| i.e_tpgid).filter(|&p| p > 0 && p <= i32::MAX as u32)
 }
