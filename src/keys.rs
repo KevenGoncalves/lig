@@ -459,8 +459,17 @@ impl Bindings {
         Bindings(v)
     }
 
+    pub fn has_action(&self, key: &Key, action: Action) -> bool {
+        self.0.iter().any(|(bound, candidate)| bound == key && *candidate == action)
+    }
+
     pub fn action(&self, key: &Key) -> Option<Action> {
         self.0.iter().find(|(k, _)| k == key).map(|(_, a)| *a)
+    }
+
+    pub fn actions(&self, key: &Key) -> impl Iterator<Item = Action> + '_ {
+        let key = key.clone();
+        self.0.iter().filter_map(move |(bound, action)| (bound == &key).then_some(*action))
     }
 }
 
@@ -481,7 +490,12 @@ pub fn show(bindings: &Bindings) -> anyhow::Result<()> {
             if key == Key::plain(Code::Char('q')) || key == Key::ctrl('c') {
                 break 'read;
             }
-            let bound = bindings.action(&key).map_or("-".to_string(), |a| format!("{a:?}").to_lowercase());
+            let bound = bindings
+                .actions(&key)
+                .map(|action| format!("{action:?}").to_lowercase())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let bound = if bound.is_empty() { "-".into() } else { bound };
             write!(out, "  {:<18} {:<20} {bound}\r\n", escape(bytes), key.name())?;
             out.flush()?;
         }
@@ -528,6 +542,14 @@ mod tests {
     }
 
     #[test]
+    fn reports_every_binding_for_a_shared_key() {
+        let mut config = crate::config::Keys::default();
+        config.toggle.push("tab".into());
+        let bindings = Bindings::new(&config);
+        assert_eq!(bindings.actions(&Key::TAB).collect::<Vec<_>>(), [Action::Next, Action::Toggle]);
+    }
+
+    #[test]
     fn invalid_utf8_keeps_the_next_keys() {
         assert_eq!(keys(b"\xe9\ra"), ["\\xe9", "enter", "a"]);
         assert_eq!(keys(b"a\xc3"), ["a", "\\xc3"]);
@@ -568,5 +590,13 @@ mod tests {
         for (_, key) in split(input) {
             assert_eq!(Key::parse_name(&key.name()), Some(key.clone()), "{}", key.name());
         }
+    }
+
+    #[test]
+    fn one_key_can_have_multiple_actions() {
+        let bindings = Bindings(vec![(Key::TAB, Action::Toggle), (Key::TAB, Action::Next)]);
+        assert!(bindings.has_action(&Key::TAB, Action::Toggle));
+        assert!(bindings.has_action(&Key::TAB, Action::Next));
+        assert_eq!(bindings.action(&Key::TAB), Some(Action::Toggle));
     }
 }

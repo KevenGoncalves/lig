@@ -866,6 +866,12 @@ fn push_typed(typed: &mut Option<String>, key: &Key) {
 /// `auto`: unless the word already equals a suggestion; `after-space`: only after a space;
 /// `always`: while the popup is open. A navigated selection is always picked; except with
 /// `always`, the Enter right after a pick runs the line.
+fn toggle_on_key(bindings: &Bindings, key: &Key, popup_open: bool) -> bool {
+    let action = bindings.action(key);
+    (!popup_open && action == Some(Action::Next) && bindings.has_action(key, Action::Toggle))
+        || action == Some(Action::Toggle)
+}
+
 fn enter_accepts(mode: &str, word_empty: bool, complete: bool, navigated: bool, just_accepted: bool) -> bool {
     match mode {
         "never" => false,
@@ -2329,7 +2335,7 @@ impl Session {
                 redraw = true;
                 continue;
             }
-            if self.bindings.action(&key) == Some(Action::Toggle) && self.can_show() {
+            if toggle_on_key(&self.bindings, &key, self.popup_open()) && self.can_show() {
                 self.toggle();
                 redraw = true;
                 continue;
@@ -3109,6 +3115,32 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_toggles_when_closed_and_navigates_when_open() {
+        let mut keys = crate::config::Keys::default();
+        keys.toggle.push("tab".into());
+        let both = Bindings::new(&keys);
+        assert!(toggle_on_key(&both, &Key::TAB, false));
+        assert!(!toggle_on_key(&both, &Key::TAB, true));
+
+        keys.next.retain(|key| key != "tab");
+        let toggle_only = Bindings::new(&keys);
+        assert!(toggle_on_key(&toggle_only, &Key::TAB, true));
+    }
+
+    #[test]
+    fn toggle_does_not_override_higher_priority_bindings() {
+        for (key, action) in [("enter", Action::Accept), ("up", Action::Prev), ("esc", Action::Dismiss)] {
+            let mut keys = crate::config::Keys::default();
+            keys.toggle.push(key.into());
+            let bindings = Bindings::new(&keys);
+            let key = Key::parse_name(key).unwrap();
+            assert!(!toggle_on_key(&bindings, &key, false));
+            assert!(!toggle_on_key(&bindings, &key, true));
+            assert_eq!(bindings.action(&key), Some(action));
+        }
+    }
 
     #[test]
     fn fish_refresh_rejects_stale_replies_and_stays_idle_after_ack() {
