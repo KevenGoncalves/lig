@@ -260,7 +260,9 @@ Type as usual; the popup shows what fits.
   `history = false` keeps nothing and leaves `Ctrl+R` to the shell.
 - **Your shell's own keys stay yours**: history with the arrows, `Tab` once the popup is
   closed, fzf's `Ctrl+T`. Typing brings the popup back unless `toggle_only = true`.
-- **Use Tab to open Lig on demand**: add `"tab"` to `toggle` as well as `next`.  Tab opens the popup when it is closed and moves through suggestions when it is open.
+- **Use Tab to open Lig on demand**: add `"tab"` to `toggle` as well as `next`. Tab opens the
+  popup when it is closed and moves through suggestions when it is open; your shell's own Tab
+  completion is then out of reach at the prompt.
 
 ## Configuration
 
@@ -313,7 +315,8 @@ With `toggle_only = true`, Lig keeps the popup closed while you type. Press the 
 with the command line. Toggle it again or press `Esc` to close it; it also closes after a
 finished word. Until you toggle, Lig works out nothing for the line, so no registry is searched.
 
-To enable on-demand Tab, update the `[keys]` section:
+To open the popup with Tab too, and move through it with the next Tab, update `[keys]`
+(your shell's own Tab completion is then out of reach at the prompt):
 
 ```toml
 [keys]
