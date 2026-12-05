@@ -80,7 +80,7 @@ pub struct Completion {
     /// completing a command name.
     pub command: String,
     /// Ask the shell (zsh, bash) what its Tab would offer for this line (`behavior.completers`);
-    /// the answer comes back as `ShellEnv::shell_answer`.
+    /// the answer comes back in `ShellEnv::shell_answers`.
     pub ask_shell: Option<String>,
 }
 
@@ -99,8 +99,8 @@ pub struct ShellEnv {
     pub shell_specs: Option<crate::nushell::ShellSpecs>,
     /// The shell lig runs, for its own completions (`behavior.completers`).
     pub shell: Option<PathBuf>,
-    /// The live shell's last answer (zsh, bash).
-    pub shell_answer: Option<ShellAnswer>,
+    /// The live shell's recent answers (zsh, bash), oldest first, each with when it came.
+    pub shell_answers: Arc<Vec<(Instant, ShellAnswer)>>,
 }
 
 /// What the shell's Tab offered for a line (left of the cursor): (name, description).
@@ -429,24 +429,32 @@ impl Engine {
             // zsh and bash answer through the session, from the live shell.
             let live = cx.env.shell.as_deref().map(|s| basename(&s.to_string_lossy()).to_string());
             if let Some(shell) = live.filter(|s| completer == "shell" && matches!(s.as_str(), "zsh" | "bash")) {
-                match cx.env.shell_answer.as_deref() {
-                    Some((line, items)) if line == cx.line => {
-                        if items.is_empty() {
-                            continue;
-                        }
-                        let answer = Answer {
-                            items: items.iter().map(|(n, d)| (n.clone(), d.clone(), false)).collect(),
-                            paths: None,
-                        };
-                        self.use_answer(answer, cx);
-                        return true;
-                    }
-                    _ => {
-                        cx.ask_shell = Some(cx.line.to_string());
-                        cx.loading.get_or_insert_with(|| format!("Asking {shell}"));
-                        return true;
-                    }
+                // At least a second, or with no cache at all an answer would be stale on arrival
+                // and the line asked about again without end.
+                let ttl = Duration::from_millis(self.cfg.generator_cache_ms).max(Duration::from_secs(1));
+                let answers = cx.env.shell_answers.clone();
+                let exact = answers.iter().rev().find(|(_, a)| a.0 == cx.line);
+                let fresh = exact.filter(|(at, _)| at.elapsed() < ttl);
+                if fresh.is_some_and(|(_, a)| a.1.is_empty()) {
+                    continue;
                 }
+                if fresh.is_none() {
+                    cx.ask_shell = Some(cx.line.to_string());
+                }
+                // While zsh works on this line, its last answer for it, or one for less of the
+                // same word, stands in: narrowed by what was typed since, it is what zsh would
+                // mostly offer.
+                let shown = fresh.or(exact).or_else(|| stand_in(&answers, cx.line)).filter(|(_, a)| !a.1.is_empty());
+                let Some((_, answer)) = shown else {
+                    cx.loading.get_or_insert_with(|| format!("Asking {shell}"));
+                    return true;
+                };
+                let answer = Answer {
+                    items: answer.1.iter().map(|(n, d)| (n.clone(), d.clone(), false)).collect(),
+                    paths: None,
+                };
+                self.use_answer(answer, cx);
+                return true;
             }
             let Some((argv, vars)) = completer_command(&completer, cx) else { continue };
             let key = format!("{completer}\0{}\0{line}", cx.env.cwd.display());
@@ -1236,6 +1244,13 @@ fn parent_path(raw: &str) -> Option<String> {
     })
 }
 
+/// The latest answer for this line cut back within the word being typed, if any.
+fn stand_in<'a>(answers: &'a [(Instant, ShellAnswer)], line: &str) -> Option<&'a (Instant, ShellAnswer)> {
+    answers.iter().rev().filter(|(_, a)| line.len() > a.0.len() && line.starts_with(a.0.as_str())).find(|(_, a)| {
+        !line[a.0.len()..].contains(|c: char| c.is_whitespace() || matches!(c, '/' | ':' | '=' | '\\' | '\'' | '"'))
+    })
+}
+
 fn loading_label(id: &str) -> String {
     match id {
         "online:npm" => "Searching npm",
@@ -1519,6 +1534,24 @@ mod tests {
         assert_eq!(parent_path("").as_deref(), Some(r"..\"));
         assert_eq!(basename(r"C:\Program Files\Git\cmd\git.EXE"), "git");
         assert!(is_sep('\\') && is_sep('/'));
+    }
+
+    #[test]
+    fn a_shorter_word_answer_stands_in_only_within_the_word() {
+        let now = Instant::now();
+        let answers: Vec<(Instant, ShellAnswer)> = ["leech ", "leech host:", "leech host:dir"]
+            .into_iter()
+            .map(|l| (now, Arc::new((l.to_string(), vec![]))))
+            .collect();
+        let line = |l: &str| stand_in(&answers, l).map(|(_, a)| a.0.clone());
+        assert_eq!(line("leech host:dirt").as_deref(), Some("leech host:dir"));
+        assert_eq!(line("leech host:x").as_deref(), Some("leech host:"));
+        assert_eq!(line("leech ho").as_deref(), Some("leech "));
+        // Past a separator the shell would list somewhere else.
+        assert_eq!(line("leech host:dir/a"), None);
+        assert_eq!(line("leech host:dir b"), None);
+        // The line itself is not a stand-in for itself.
+        assert_eq!(line("leech host:"), None);
     }
 
     fn tool() -> Subcommand {

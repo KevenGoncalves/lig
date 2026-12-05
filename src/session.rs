@@ -40,6 +40,8 @@ const INSERT_KEY: &str = "\x1b[9147~";
 const ZSH_COMPLETE_KEY: &[u8] = b"\x1b[9148~";
 /// How long zsh or bash has to answer that before it's asked once more.
 const SHELL_ANSWER_WAIT: Duration = Duration::from_secs(2);
+/// How many of the shell's answers are kept, to reuse and to stand in for a longer word.
+const SHELL_ANSWERS_KEPT: usize = 32;
 /// Ctrl+Alt+Shift+F12: the insert key of fish and PowerShell.
 const SNAPSHOT_INSERT_KEY: &str = "\x1b[24;8~";
 /// Ctrl+Alt+Shift+F11: asks PowerShell for its line (fish gets `SIGUSR1`).
@@ -2238,11 +2240,18 @@ impl Session {
                 if self.shell_unanswered.is_empty() {
                     self.shell_asked_at = None;
                 }
-                self.env.shell_answer = Some(std::sync::Arc::new((line, items)));
+                let mut answers: Vec<_> = self.env.shell_answers.iter().filter(|(_, a)| a.0 != line).cloned().collect();
+                answers.push((Instant::now(), std::sync::Arc::new((line, items))));
+                let drop = answers.len().saturating_sub(SHELL_ANSWERS_KEPT);
+                answers.drain(..drop);
+                self.env.shell_answers = std::sync::Arc::new(answers);
                 self.items_line.clear();
                 self.request();
             }
             Msg::Ran { status, command } => {
+                // A command can change what the shell would offer (files, folders, state).
+                self.env.shell_answers = Default::default();
+                self.shell_asked_again = None;
                 // A leading space keeps a command out, as the shells' `ignorespace` options do.
                 if (status == 0 || !self.cfg.behavior.history_success_only)
                     && !command.starts_with(' ')
@@ -2285,7 +2294,12 @@ impl Session {
                 if self.remote.is_none() {
                     let _ = std::env::set_current_dir(&c);
                 }
-                self.env.cwd = PathBuf::from(c);
+                let cwd = PathBuf::from(c);
+                if cwd != self.env.cwd {
+                    // The shell's answers were for the folder it was in.
+                    self.env.shell_answers = Default::default();
+                }
+                self.env.cwd = cwd;
             }
             Msg::Aliases(a) => self.env.aliases = std::sync::Arc::new(a.into_iter().collect()),
             Msg::Functions(f) => self.env.functions = std::sync::Arc::new(f),
@@ -2327,7 +2341,17 @@ impl Session {
     fn loading_wake(&self) -> Option<Instant> {
         let (line, _, since) = self.loading.as_ref()?;
         let at = *since + LOADING_DELAY;
-        (*line == self.line && Instant::now() < at).then_some(at)
+        if *line != self.line {
+            return None;
+        }
+        // Shown with its icon: wake to turn the spinner.
+        let now = Instant::now();
+        if now < at {
+            Some(at)
+        } else {
+            let spins = self.cfg.ui.icons != "none" && self.loading_message().is_some();
+            spins.then(|| now + crate::popup::SPINNER_STEP)
+        }
     }
 
     /// When to wake up to take down suggestions kept for an older line.
@@ -2758,12 +2782,7 @@ impl Session {
         // zsh reports its buffer (inline insertions); bash's line is read after its prompt marker.
         let zsh = self.insertion_transport == InsertionTransport::Inline;
         let bash = self.insertion_transport == InsertionTransport::File && self.prompt_end.is_some();
-        if !local
-            || !(zsh || bash)
-            || !self.editing
-            || line != self.line
-            || self.shell_asked.as_deref() == Some(line.as_str())
-        {
+        if !local || !(zsh || bash) || !self.editing || line != self.line || self.shell_unanswered.contains(&line) {
             return;
         }
         self.shell_unanswered.push(line.clone());
@@ -2790,6 +2809,7 @@ impl Session {
         crate::log("asking the shell again");
         self.shell_asked_again = Some(line.clone());
         self.shell_asked = None;
+        self.shell_unanswered.retain(|asked| *asked != line);
         self.ask_shell(line.clone());
         // Not asked (no longer editing): still the line asked about, not one to ask about anew.
         self.shell_asked.get_or_insert(line);

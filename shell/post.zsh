@@ -29,6 +29,7 @@ if [[ -o interactive && -z "$LIG_DISABLE" && -n "$LIG_TTY" && "$LIG_TTY" == "$TT
   _lig_line_finish() {
     [[ ${sysparams[pid]} == $_lig_pid ]] || return 0
     _lig_last=
+    _lig_ask_cancel
     _lig_ran=$BUFFER
     builtin print -rn -- $'\e]6973;F\a' >>$_lig_out
   }
@@ -141,9 +142,12 @@ if [[ -o interactive && -z "$LIG_DISABLE" && -n "$LIG_TTY" && "$LIG_TTY" == "$TT
   builtin bindkey -M viins '\e[9147~' _lig_insert
   builtin bindkey -M vicmd '\e[9147~' _lig_insert
 
-  # lig asks with ESC [9148~ what Tab would offer (behavior.completers = ["shell"]): the
-  # matches are collected as zsh adds them, then sent; the line and the screen stay as they are.
+  # lig asks with ESC [9148~ what Tab would offer (behavior.completers = ["shell"]). The
+  # completion runs in a forked shell, in a zpty where vared stands in for the line editor, so
+  # a slow completer (one that reaches a host over ssh) never holds up typing; the answer is
+  # sent when it comes. Asking about another line kills the work for the previous one.
   typeset -ga _lig_matches
+  typeset -g _lig_ask_fd= _lig_ask_pid= _lig_ask_line= _lig_ask_buf= _lig_ask_cursor= _lig_in_worker=
   _lig_compadd() {
     # Queries (-O, -A, -D) are zsh's own business.
     if (( ${@[(I)-[OAD]*]} )); then builtin compadd "$@"; return; fi
@@ -160,7 +164,7 @@ if [[ -o interactive && -z "$LIG_DISABLE" && -n "$LIG_TTY" && "$LIG_TTY" == "$TT
   }
   _lig_quiet() { compstate[insert]=''; compstate[list]=''; }
   _lig_complete() {
-    [[ ${sysparams[pid]} == $_lig_pid ]] || return 0
+    [[ -n $_lig_in_worker ]] || return 0
     _lig_matches=()
     if (( $+functions[_main_complete] )); then
       local -a comppostfuncs=( _lig_quiet )
@@ -168,11 +172,92 @@ if [[ -o interactive && -z "$LIG_DISABLE" && -n "$LIG_TTY" && "$LIG_TTY" == "$TT
       _main_complete
       builtin unfunction compadd
     fi
-    local m=${(pj:\x1e:)_lig_matches}
-    builtin print -rn -- $'\e]6973;Z;'"${LBUFFER//[$'\a\e\x1d']/ }"$'\x1d'"${m//[$'\a\e']/ }"$'\a' >>$_lig_out
   }
   # Not named *complete*: _lig_report would take the next prompt for zsh's own menu.
-  builtin zle -C _lig_ask complete-word _lig_complete
+  builtin zle -C _lig_capture_matches complete-word _lig_complete
+  # Tab in the worker: complete where the cursor was, then print the matches between NULs.
+  _lig_capture() {
+    CURSOR=$_lig_ask_cursor
+    builtin zle _lig_capture_matches
+    command stty -onlcr -ocrnl </dev/tty 2>/dev/null
+    # The newline ends a line-wise read of it.
+    builtin print -r -- $'\0'"${(pj:\x1e:)_lig_matches}"$'\0'
+  }
+  builtin zle -N _lig_capture
+  _lig_worker() {
+    _lig_in_worker=1
+    builtin bindkey '^I' _lig_capture
+    # vared's completion is for a variable's value; complete as on a command line instead.
+    builtin autoload +X _complete
+    functions[_lig_vared_complete]=$functions[_complete]
+    _complete() { builtin unset 'compstate[vared]'; _lig_vared_complete "$@" }
+    vared _lig_ask_buf
+  }
+  # A completer that waits for input (ssh asking for a password or about a new host key) has
+  # nobody to answer it on the zpty: past the deadline the answer is empty.
+  typeset -g LIG_SHELL_ASK_TIMEOUT=${LIG_SHELL_ASK_TIMEOUT:-10}
+  _lig_ask_run() {
+    builtin zmodload zsh/zpty zsh/zselect zsh/datetime 2>/dev/null || return
+    # Cancelled: the zpty is in a session of its own, so take it down by name; that hangs up
+    # its terminal, which ends the completer's commands too.
+    builtin trap 'builtin zpty -d _lig_w 2>/dev/null; builtin exit 1' TERM HUP
+    local out= chunk
+    local deadline=$(( EPOCHREALTIME + LIG_SHELL_ASK_TIMEOUT ))
+    builtin zpty _lig_w _lig_worker || return
+    builtin zpty -w -n _lig_w $'\t'
+    while (( EPOCHREALTIME < deadline )); do
+      if builtin zpty -r -t _lig_w chunk; then
+        out+=$chunk
+        [[ $out == *$'\0'*$'\0'* ]] && break
+      else
+        builtin zselect -t 5
+      fi
+    done
+    builtin zpty -d _lig_w
+    [[ $out == *$'\0'*$'\0'* ]] || return 0
+    out=${out#*$'\0'}
+    builtin print -rn -- "${out%%$'\0'*}"
+  }
+  _lig_ask_cancel() {
+    [[ -n $_lig_ask_fd ]] || return 0
+    builtin zle -F $_lig_ask_fd 2>/dev/null
+    builtin exec {_lig_ask_fd}<&-
+    # With job control the worker leads its own process group: that takes its children too.
+    if [[ -n $_lig_ask_pid ]]; then
+      builtin kill -TERM -$_lig_ask_pid 2>/dev/null || builtin kill -TERM $_lig_ask_pid 2>/dev/null
+    fi
+    _lig_ask_fd= _lig_ask_pid= _lig_ask_line=
+  }
+  _lig_ask_done() {
+    local fd=$1 out=
+    builtin zle -F $fd
+    [[ -z $2 || $2 == hup ]] && IFS= builtin read -rd '' -u $fd out
+    builtin exec {fd}<&-
+    [[ $fd == $_lig_ask_fd ]] || return 0
+    # A broken pipe is no answer: say nothing, and lig asks again.
+    if [[ -n $2 && $2 != hup ]]; then
+      _lig_ask_fd= _lig_ask_pid= _lig_ask_line=
+      return 0
+    fi
+    local line=$_lig_ask_line
+    _lig_ask_fd= _lig_ask_pid= _lig_ask_line=
+    builtin print -rn -- $'\e]6973;Z;'"${line//[$'\a\e\x1d']/ }"$'\x1d'"${out//[$'\a\e']/ }"$'\a' >>$_lig_out
+  }
+  _lig_ask() {
+    [[ ${sysparams[pid]} == $_lig_pid ]] || return 0
+    # lig asks again when an answer is late: the one in flight is for this line already.
+    [[ -n $_lig_ask_fd && $LBUFFER == "$_lig_ask_line" ]] && return 0
+    _lig_ask_cancel
+    _lig_ask_line=$LBUFFER _lig_ask_buf=$BUFFER _lig_ask_cursor=$CURSOR
+    builtin exec {_lig_ask_fd}< <(
+      builtin print -r -- ${sysparams[pid]}
+      _lig_ask_run
+    )
+    builtin read -r _lig_ask_pid <&$_lig_ask_fd
+    builtin zle -F $_lig_ask_fd _lig_ask_done
+  }
+  builtin zle -N _lig_ask
+  ZSH_AUTOSUGGEST_IGNORE_WIDGETS+=(_lig_ask _lig_capture)
   builtin bindkey -M emacs '\e[9148~' _lig_ask
   builtin bindkey -M viins '\e[9148~' _lig_ask
   builtin bindkey -M vicmd '\e[9148~' _lig_ask
