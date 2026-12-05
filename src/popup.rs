@@ -365,6 +365,7 @@ pub fn render(ui: &Ui, l: &Layout, items: &[Suggestion], selected: usize, scroll
             Some(s) => {
                 if l.icon_w > 0 {
                     let (glyph, color) = crate::icons::glyph(s.kind, s.icon, &s.label, nerd);
+                    let glyph = if s.kind == Kind::Info { spinner_frame() } else { glyph };
                     let color = if s.kind == Kind::Info { t.info_fg.as_str() } else { color };
                     line.push_str(&format!("\x1b[{color}m{}\x1b[{fg}m", fit(glyph, l.icon_w as usize)));
                 }
@@ -800,4 +801,15 @@ mod tests {
             assert!(!t.bg.is_empty() && !t.sel_bg.is_empty());
         }
     }
+}
+
+/// How often the loading spinner turns.
+pub const SPINNER_STEP: std::time::Duration = std::time::Duration::from_millis(80);
+
+/// The loading spinner's frame for now: every popup's spinner turns in step.
+fn spinner_frame() -> &'static str {
+    const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let step = START.get_or_init(std::time::Instant::now).elapsed().as_millis() / SPINNER_STEP.as_millis();
+    FRAMES[(step % FRAMES.len() as u128) as usize]
 }
