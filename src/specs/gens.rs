@@ -1929,11 +1929,7 @@ fn cached_output(cx: &GenCtx, argv: &[&str], file: &str, max_age: std::time::Dur
         && let Some(out) = cx.run(argv).filter(|o| !o.trim().is_empty())
     {
         let _ = std::fs::create_dir_all(path.parent()?);
-        // Written whole, then renamed: another session never reads half of it.
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        if std::fs::write(&tmp, &out).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-        }
+        let _ = crate::write_whole(&path, &out);
         return Some(out);
     }
     std::fs::read_to_string(path).ok()

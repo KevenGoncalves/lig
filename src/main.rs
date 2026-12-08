@@ -347,6 +347,15 @@ pub fn lig_dir() -> PathBuf {
     }
 }
 
+/// Writes `data` to a file beside `path`, then renames it there: another session reading
+/// `path` meanwhile never sees half of it.
+pub fn write_whole(path: &Path, data: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&tmp, data).and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
 /// [`lig_dir`], made if needed: only a folder of this user's that no one else can write in.
 /// Another user could create it first in a shared `/tmp` and plant links in it, which lig would
 /// then write through.

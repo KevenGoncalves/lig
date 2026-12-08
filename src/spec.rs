@@ -1323,8 +1323,8 @@ fn check_generator(v: &Value, path: &str, out: &mut Vec<String>) {
     }
 }
 
-/// FNV-1a: stable ids for generators from files.
-fn fnv(s: &str) -> u64 {
+/// FNV-1a: stable ids for generators from files, and names for cached `--help` texts.
+pub(crate) fn fnv(s: &str) -> u64 {
     s.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
 

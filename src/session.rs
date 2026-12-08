@@ -632,10 +632,8 @@ fn program_relay(shell: &Path, login: bool, resumed: bool, token: Option<&str>) 
 /// rather than the `Cellar` folder of one version.
 #[cfg(unix)]
 fn resume_program(exe: &Path, path: Option<&std::ffi::OsStr>) -> Option<String> {
-    use std::os::unix::fs::PermissionsExt;
     let real = exe.canonicalize().ok()?;
-    let runnable = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-    let first = path.and_then(|p| std::env::split_paths(p).map(|dir| dir.join("lig")).find(|c| runnable(c)));
+    let first = path.and_then(|p| p.to_str()).and_then(|p| crate::help::which("lig", p));
     if first.and_then(|p| p.canonicalize().ok()).as_ref() == Some(&real) {
         return Some("lig".into());
     }

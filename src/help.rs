@@ -82,11 +82,8 @@ fn prune(root: &Path) {
 }
 
 /// FNV-1a, stable across builds (used for cache file names).
-fn fnv(s: &str) -> u64 {
-    s.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
-}
-
-fn which(name: &str, path: &str) -> Option<PathBuf> {
+/// Where `name` runs from on `path` (a `PATH` value): the first program of that name.
+pub(crate) fn which(name: &str, path: &str) -> Option<PathBuf> {
     if name.contains(crate::engine::is_sep) {
         return Some(PathBuf::from(name));
     }
@@ -192,7 +189,7 @@ impl HelpLoader {
             }
             Err(_) => return Lookup::Found(None),
         };
-        let file = self.cache_dir.join(format!("{:016x}.json", fnv(&key)));
+        let file = self.cache_dir.join(format!("{:016x}.json", crate::spec::fnv(&key)));
         let cached = std::fs::read_to_string(&file)
             .ok()
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
