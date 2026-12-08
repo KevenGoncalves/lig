@@ -762,13 +762,18 @@ pub fn run(shell: PathBuf, login: bool, resume: Vec<String>, token: Option<Strin
     };
     let tty = pty_handle.tty_name();
     let shell_pid = pty_handle.pid();
+    // No mirror while lig reports program resume records as its own: the terminal checks that
+    // lig's process is still the `lig shell` the record starts, and the mirror would make it
+    // look like the shell or the program in it.
     #[cfg(unix)]
-    let _mirror = shell_pid.and_then(|pid| {
+    let mirrored = shell_pid.filter(|_| relay.is_none());
+    #[cfg(unix)]
+    let _mirror = mirrored.and_then(|pid| {
         crate::mirror::spawn(pid, std::env::var_os("SHELL").unwrap_or_else(|| shell.clone().into_os_string()))
     });
     // macOS: the zellij mirror above takes zellij's API; this one is what `ps`, tmux and WezTerm see.
     #[cfg(target_os = "macos")]
-    let _mirror_argv = shell_pid.and_then(|pid| {
+    let _mirror_argv = mirrored.and_then(|pid| {
         crate::mirror_argv::spawn(pid, std::env::var_os("SHELL").unwrap_or_else(|| shell.clone().into_os_string()))
     });
 

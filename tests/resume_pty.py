@@ -130,6 +130,11 @@ class Resume(unittest.TestCase):
         # Past the startup: what the shell's first prompt brings.
         self.read_until(lambda: False, timeout=.5)
 
+    def shown_as(self):
+        """lig's argv as `ps` shows it, once the mirror (if any) has had its once-a-second turn."""
+        self.read_until(lambda: False, timeout=1.5)
+        return subprocess.run(['ps', '-o', 'args=', '-p', str(self.pid)], capture_output=True, text=True).stdout.split()
+
     def check_relay(self, shell):
         self.start(shell)
         self.prompt()
@@ -151,6 +156,10 @@ class Resume(unittest.TestCase):
         self.assertLessEqual(abs(int(first['time']) - time.time()), 60)
         # The program ended: at the prompt, lig drops the record.
         self.assertEqual((second['pid'], second.get('clear')), (str(self.pid), '1'))
+        # Still `lig shell`, as the record says: Rex checks that before it resumes one (#70).
+        shown = self.shown_as()
+        self.assertIn('--shell', shown)
+        self.assertEqual(shown[shown.index('--shell') - 1], 'shell', shown)
 
     def test_zsh_reports_go_on_to_the_terminal_as_ligs(self):
         self.check_relay('zsh')
@@ -167,6 +176,8 @@ class Resume(unittest.TestCase):
         os.write(self.fd, f'{sys.executable} helper.py report; echo do""ne\r'.encode())
         self.assertTrue(self.read_until(lambda: b'done\r\n' in self.output), self.output)
         self.assertEqual((self.home / 'seen-token').read_text(), TOKEN)
+        # The mirror is on: lig shows itself as the shell.
+        self.assertNotIn('--shell', self.shown_as())
         [(fields, argv)] = reports(self.output)
         self.assertNotEqual(fields['pid'], str(self.pid))
         self.assertEqual(argv, ['nvim', '-S', '/x y'])
