@@ -155,7 +155,8 @@ if [[ -o interactive && -z "$LIG_DISABLE" && -n "$LIG_TTY" && "$LIG_TTY" == "$TT
     done
     builtin compadd -A hits "$@"
     [[ -n $display ]] && shown=( "${(@P)display}" )
-    for (( i = 1; i <= $#hits; i++ )); do _lig_matches+=( "${hits[i]}"$'\t'"${shown[i]}" ); done
+    # -A gives the matches quoted as zsh would insert them; lig quotes what it inserts itself.
+    for (( i = 1; i <= $#hits; i++ )); do _lig_matches+=( "${(Q)hits[i]}"$'\t'"${shown[i]}" ); done
     builtin compadd "$@"
   }
   _lig_quiet() { compstate[insert]=''; compstate[list]=''; }
