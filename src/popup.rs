@@ -536,6 +536,17 @@ pub fn restore_cursor(out: &mut Vec<u8>, screen: &vt100::Screen) {
     }
 }
 
+/// How often the loading spinner turns.
+pub const SPINNER_STEP: std::time::Duration = std::time::Duration::from_millis(80);
+
+/// The loading spinner's frame for now: every popup's spinner turns in step.
+fn spinner_frame() -> &'static str {
+    const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let step = START.get_or_init(std::time::Instant::now).elapsed().as_millis() / SPINNER_STEP.as_millis();
+    FRAMES[(step % FRAMES.len() as u128) as usize]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -803,15 +814,4 @@ mod tests {
             assert!(!t.bg.is_empty() && !t.sel_bg.is_empty());
         }
     }
-}
-
-/// How often the loading spinner turns.
-pub const SPINNER_STEP: std::time::Duration = std::time::Duration::from_millis(80);
-
-/// The loading spinner's frame for now: every popup's spinner turns in step.
-fn spinner_frame() -> &'static str {
-    const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    let step = START.get_or_init(std::time::Instant::now).elapsed().as_millis() / SPINNER_STEP.as_millis();
-    FRAMES[(step % FRAMES.len() as u128) as usize]
 }
