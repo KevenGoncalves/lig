@@ -22,9 +22,34 @@ pub enum Cmd<'a> {
 
 /// Runs locally, or on the host of a `lig ssh` session.
 pub fn run(cmd: Cmd<'_>, cwd: &Path, env: &[(String, String)], timeout: Duration, remote: Option<&Remote>) -> Output {
+    run_limited(cmd, cwd, env, timeout, remote, None)
+}
+
+/// Like [`run`], for the first `lines` lines of output only: then the command is ended, as
+/// `| head` would end it, and that counts as success. For a command that lists everything
+/// when only the top is wanted (`zoxide query --list`, slow with hundreds of folders).
+pub fn run_head(
+    cmd: Cmd<'_>,
+    cwd: &Path,
+    env: &[(String, String)],
+    timeout: Duration,
+    remote: Option<&Remote>,
+    lines: usize,
+) -> Output {
+    run_limited(cmd, cwd, env, timeout, remote, Some(lines))
+}
+
+fn run_limited(
+    cmd: Cmd<'_>,
+    cwd: &Path,
+    env: &[(String, String)],
+    timeout: Duration,
+    remote: Option<&Remote>,
+    lines: Option<usize>,
+) -> Output {
     if let Some(r) = remote {
         let argv = r.argv(cmd, cwd, env);
-        return run(Cmd::Argv(&argv), Path::new(""), &[], timeout, None);
+        return run_limited(Cmd::Argv(&argv), Path::new(""), &[], timeout, None, lines);
     }
     let mut c = match cmd {
         Cmd::Shell(s) => {
@@ -63,9 +88,27 @@ pub fn run(cmd: Cmd<'_>, cwd: &Path, env: &[(String, String)], timeout: Duration
     };
     let mut so = child.stdout.take().unwrap();
     let mut se = child.stderr.take().unwrap();
+    // Set once `lines` lines are in: the command is ended then.
+    let enough = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reached = enough.clone();
     let t_out = std::thread::spawn(move || {
         let mut b = Vec::new();
-        let _ = so.read_to_end(&mut b);
+        let Some(limit) = lines else {
+            let _ = so.read_to_end(&mut b);
+            return b;
+        };
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = so.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            b.extend_from_slice(&chunk[..n]);
+            if let Some((end, _)) = b.iter().enumerate().filter(|&(_, &c)| c == b'\n').nth(limit.saturating_sub(1)) {
+                b.truncate(end + 1);
+                reached.store(true, std::sync::atomic::Ordering::Relaxed);
+                break;
+            }
+        }
         b
     });
     let t_err = std::thread::spawn(move || {
@@ -74,8 +117,13 @@ pub fn run(cmd: Cmd<'_>, cwd: &Path, env: &[(String, String)], timeout: Duration
         b
     });
     let deadline = Instant::now() + timeout;
+    let cut = || enough.load(std::sync::atomic::Ordering::Relaxed);
     let timed_out = loop {
         if exited(&mut child) {
+            break false;
+        }
+        if cut() {
+            kill(&mut child);
             break false;
         }
         if Instant::now() >= deadline {
@@ -97,6 +145,7 @@ pub fn run(cmd: Cmd<'_>, cwd: &Path, env: &[(String, String)], timeout: Duration
     }
     let status = match child.wait() {
         _ if timed_out => 124,
+        _ if cut() => 0,
         Ok(st) => st.code().unwrap_or(1),
         Err(_) => 1,
     };
@@ -167,6 +216,18 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
         assert_eq!(out.status, 0);
         assert_eq!(out.stdout, "hi\n");
+    }
+
+    #[test]
+    fn a_head_ends_the_command_once_its_lines_are_in() {
+        let start = Instant::now();
+        let endless = Cmd::Shell("i=0; while :; do echo $i; i=$((i+1)); done");
+        let out = run_head(endless, Path::new(""), &[], Duration::from_secs(5), None, 3);
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        assert_eq!((out.status, out.stdout.as_str()), (0, "0\n1\n2\n"));
+        // Fewer lines than asked for: all of them, as `run` gives them.
+        let out = run_head(Cmd::Shell("echo a; echo b; exit 2"), Path::new(""), &[], Duration::from_secs(5), None, 3);
+        assert_eq!((out.status, out.stdout.as_str()), (2, "a\nb\n"));
     }
 
     #[test]

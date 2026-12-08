@@ -1301,7 +1301,8 @@ pub fn zoxide_dirs() -> Generator {
             cx.tokens[1..].iter().map(String::as_str).filter(|t| !t.is_empty() && !t.starts_with('-')).collect();
         let mut argv = vec!["zoxide", "query", "--list", "--"];
         argv.extend(&words);
-        let mut paths = cx.lines(&argv);
+        // zoxide lists every folder it knows (it checks each still exists): only the top is shown.
+        let mut paths = cx.first_lines(&argv, 40);
         if paths.is_empty() && cx.run(&["zoxide", "--version"]).is_none() {
             // rupa/z: `path|rank|time` lines.
             let data = std::env::var("_Z_DATA")

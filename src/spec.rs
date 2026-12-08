@@ -267,6 +267,14 @@ impl GenCtx<'_> {
         (out.status == 0).then_some(out.stdout)
     }
 
+    /// Like [`Self::lines`], for the first `n` lines only: the command is ended then.
+    pub fn first_lines(&self, argv: &[&str], n: usize) -> Vec<String> {
+        let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+        let out = exec::run_head(Cmd::Argv(&argv), self.cwd, self.env, self.timeout, self.remote, n);
+        let lines = if out.status == 0 { out.stdout } else { String::new() };
+        lines.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+    }
+
     /// Run a command; its non-empty output lines, trimmed.
     pub fn lines(&self, argv: &[&str]) -> Vec<String> {
         self.run(argv)
