@@ -7,9 +7,10 @@ s=${SHELL:-/bin/sh}
 LIG_TTY=$(tty <&2) || LIG_TTY=$(tty </dev/tty) || exec "$s" -l </dev/tty
 d=$(mktemp -d "${TMPDIR:-/tmp}/lig.XXXXXX") || exec "$s" -l <"$LIG_TTY"
 export LIG_TTY LIG_REMOTE=1 LIG_DIR="$d"
-# lig mosh: the hooks' messages go to this file, which lig reads over ssh.
+# lig mosh: the hooks' messages go to this file, which lig reads over ssh. Made here, new
+# (noclobber), and only ours: never one another user of the host left at that name, or a link.
 if [ -n "${LIG_OUT-}" ]; then
-  (umask 077 && : >>"$LIG_OUT") && export LIG_OUT || unset LIG_OUT
+  (umask 077 && set -C && : >"$LIG_OUT") 2>/dev/null && export LIG_OUT || unset LIG_OUT
 fi
 case ${s##*/} in
 zsh)
