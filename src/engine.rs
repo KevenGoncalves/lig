@@ -131,6 +131,9 @@ struct Cand {
     suffix: String,
     /// Already matched by the generator itself; keep as is.
     unfiltered: bool,
+    /// Ranked after the files and folders listed for the same argument: zoxide's frecent
+    /// directories, as `z` itself goes to a folder under the current one first.
+    after_paths: bool,
 }
 
 /// The state of one completion request.
@@ -216,6 +219,7 @@ fn cand(m: &spec::Meta, kind: Kind, suffix: &str) -> Cand {
         delete: 0,
         suffix: suffix.to_string(),
         unfiltered: false,
+        after_paths: false,
     }
 }
 
@@ -871,6 +875,7 @@ impl Engine {
             let c = cx.push_def(d, Kind::Arg, &query, delete);
             c.unfiltered = !g.filter;
             c.icon = c.icon.or(icon);
+            c.after_paths = g.id == "zoxide:dirs";
         }
     }
 
@@ -1227,6 +1232,7 @@ impl Engine {
         // for commands that open them (`nvim `, `code `).
         let files_first = self.cfg.files_first || self.cfg.files_first_commands.contains(&cx.command);
         let kind_tier = |idx: usize| match cx.cands[idx].kind {
+            _ if cx.cands[idx].after_paths => 3,
             Kind::Option => 1,
             Kind::File | Kind::Folder if !files_first => 2,
             _ => 0,
@@ -2255,6 +2261,18 @@ mod tests {
         assert_eq!((c.items[0].kind, c.items[0].insert.as_str()), (Kind::Back, "../"));
         assert!(e.complete("go-to su", &env, true, false).items.iter().all(|s| s.kind != Kind::Execute));
         assert!(e.complete("tool -o sub\\ dir/", &env, true, false).items.iter().all(|s| s.kind != Kind::Execute));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn zoxide_comes_after_local_folders() {
+        let (mut e, env) = engine();
+        let frecent = spec::gen_fn("zoxide:dirs", |_| vec![spec::sug("~/far/away")]).unfiltered();
+        e.insert_spec(cmd("jump", "").arg(arg("dir").folders().generator(frecent)));
+        let c = e.complete("jump ", &env, true, false).items;
+        let names: Vec<&str> = c.iter().map(|s| s.label.as_str()).collect();
+        // Like `z` itself, a folder here comes before a frecent one.
+        assert_eq!(names, ["sub dir/", "~/far/away"]);
     }
 
     // POSIX paths and quoting; Windows has its own tests.
