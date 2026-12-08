@@ -1165,7 +1165,7 @@ fn check_spec_file(path: &Path) -> Vec<String> {
 fn list_icons() {
     icons::detect();
     let cfg = config::Config::load();
-    icons::set_overrides(&cfg.icons);
+    icons::set_overrides(&cfg);
     let style = cfg.ui.icons;
     let nerd = icons::use_nerd(&style);
     println!("icons = \"{style}\" → using {}\n", if nerd { "Nerd Font glyphs" } else { "Unicode symbols" });
@@ -1174,13 +1174,16 @@ fn list_icons() {
         let alt = fallback.get(i).filter(|_| nerd).map_or(String::new(), |(ug, ..)| format!("   (unicode: {ug})"));
         println!("  \x1b[{c}m{g}\x1b[0m  {name:<12} {what}{alt}");
     }
-    println!("\nChange any of them in the [icons] section of {}.", config::config_path().display());
+    println!(
+        "\nConfigure icons in [icons] and Git badges in [\"generator:git:add\"] in {}.",
+        config::config_path().display()
+    );
 }
 
 fn preview(args: PreviewArgs) {
     icons::detect();
     let cfg = config::Config::load();
-    icons::set_overrides(&cfg.icons);
+    icons::set_overrides(&cfg);
     let mut ui = cfg.ui;
     ui.theme = args.theme.unwrap_or(ui.theme);
     ui.border = args.border.unwrap_or(ui.border);

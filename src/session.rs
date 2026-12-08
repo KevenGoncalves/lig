@@ -83,6 +83,7 @@ enum Event {
     /// command they complete, aliases expanded.
     Done {
         line: String,
+        prompt_stamp: Option<Instant>,
         items: Vec<Suggestion>,
         loading: Option<String>,
         command: String,
@@ -774,7 +775,7 @@ pub fn run(shell: PathBuf, login: bool, resume: Vec<String>, token: Option<Strin
     let raw = term::RawMode::enable()?;
     crate::log(&format!("startup shell={} size={rows}x{cols} origin=async", shell.display()));
     let parser = vt100::Parser::new(rows, cols, usize::from(rows));
-    crate::icons::set_overrides(&cfg.icons);
+    crate::icons::set_overrides(&cfg);
 
     let (tx, rx) = unbounded::<Event>();
     let startup_cursor = StartupCursor::new();
@@ -1133,6 +1134,7 @@ fn worker(rx: Receiver<Request>, tx: Sender<Event>, behavior: crate::config::Beh
         let c = engine.complete(&req.line, &req.env, false, req.manual);
         let _ = tx.send(Event::Done {
             line: req.line.clone(),
+            prompt_stamp: req.env.prompt_stamp,
             items: c.items,
             loading: c.loading,
             command: c.command,
@@ -1142,6 +1144,7 @@ fn worker(rx: Receiver<Request>, tx: Sender<Event>, behavior: crate::config::Beh
             let c = engine.complete(&req.line, &req.env, true, req.manual);
             let _ = tx.send(Event::Done {
                 line: req.line,
+                prompt_stamp: req.env.prompt_stamp,
                 items: c.items,
                 loading: c.loading.filter(|_| c.ask_shell.is_some()),
                 command: c.command,
@@ -1525,7 +1528,10 @@ impl Session {
                     }
                 }
                 Event::Input(data, read_at) => self.on_terminal_input(data, read_at),
-                Event::Done { line, items, loading, command, ask_shell } => {
+                Event::Done { line, prompt_stamp, items, loading, command, ask_shell } => {
+                    if prompt_stamp != self.env.prompt_stamp {
+                        continue;
+                    }
                     if let Some(asked) = ask_shell {
                         self.ask_shell(asked);
                     }
@@ -2270,6 +2276,7 @@ impl Session {
             }
             Msg::Finish => {
                 crate::log("reader finished");
+                self.env.prompt_stamp = Some(Instant::now());
                 self.history_mode = false;
                 self.fish_refresh = None;
                 self.unconfirmed.clear();
@@ -2292,6 +2299,7 @@ impl Session {
             }
             Msg::Path(p) => self.env.path = Some(p),
             Msg::Cwd(c) => {
+                self.env.prompt_stamp = Some(Instant::now());
                 // Follow the shell's cwd so hosts reading ours from `/proc` inherit it.
                 if self.remote.is_none() {
                     let _ = std::env::set_current_dir(&c);
@@ -2905,6 +2913,7 @@ impl Session {
                 },
                 kind: Kind::Command,
                 icon: Some(crate::spec::Icon::History),
+                git_status: None,
                 insert: command,
                 delete,
                 back: 0,
@@ -3247,6 +3256,7 @@ impl Session {
                 description: String::new(),
                 kind: Kind::Info,
                 icon: None,
+                git_status: None,
                 insert: String::new(),
                 delete: word,
                 back: 0,
