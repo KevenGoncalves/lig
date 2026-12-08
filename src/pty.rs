@@ -116,10 +116,16 @@ mod imp {
     /// Windows' own. Windows' own console host redraws what programs write and drops what it
     /// doesn't know, such as the kitty graphics protocol's images (#71); the newer one passes
     /// them on.
+    type CreateFn = unsafe extern "system" fn(COORD, HANDLE, HANDLE, u32, *mut HPCON) -> HRESULT;
+    type ResizeFn = unsafe extern "system" fn(HPCON, COORD) -> HRESULT;
+    type CloseFn = unsafe extern "system" fn(HPCON);
+    /// What `GetProcAddress` returns, before it's cast to the function it is.
+    type ProcFn = unsafe extern "system" fn() -> isize;
+
     struct ConPty {
-        create: unsafe extern "system" fn(COORD, HANDLE, HANDLE, u32, *mut HPCON) -> HRESULT,
-        resize: unsafe extern "system" fn(HPCON, COORD) -> HRESULT,
-        close: unsafe extern "system" fn(HPCON),
+        create: CreateFn,
+        resize: ResizeFn,
+        close: CloseFn,
         bundled: bool,
     }
 
@@ -151,9 +157,9 @@ mod imp {
             let resize = GetProcAddress(module, c"ConptyResizePseudoConsole".as_ptr().cast())?;
             let close = GetProcAddress(module, c"ConptyClosePseudoConsole".as_ptr().cast())?;
             Some(ConPty {
-                create: std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(create),
-                resize: std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(resize),
-                close: std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(close),
+                create: std::mem::transmute::<ProcFn, CreateFn>(create),
+                resize: std::mem::transmute::<ProcFn, ResizeFn>(resize),
+                close: std::mem::transmute::<ProcFn, CloseFn>(close),
                 bundled: true,
             })
         }
