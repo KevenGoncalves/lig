@@ -615,12 +615,29 @@ fn program_relay(shell: &Path, login: bool, resumed: bool, token: Option<&str>) 
     let outer = token?.to_string();
     let pid = std::process::id();
     let exe = crate::process::executable(pid).or_else(|| std::env::current_exe().ok())?;
-    let mut prefix = vec![exe.to_str()?.to_string(), "shell".into(), "--shell".into(), shell.to_str()?.to_string()];
+    let program = resume_program(&exe, std::env::var_os("PATH").as_deref())?;
+    let mut prefix = vec![program, "shell".into(), "--shell".into(), shell.to_str()?.to_string()];
     if login {
         prefix.push("--login".into());
     }
     prefix.push("--".into());
     Some(crate::resume::Relay::new(outer, crate::resume::token()?, pid, prefix, resumed))
+}
+
+/// How a program resume record names lig: `lig` when that finds this binary on `PATH`, so a
+/// terminal's trust rule for it outlives upgrades; else its path, through Homebrew's `opt` link
+/// rather than the `Cellar` folder of one version.
+#[cfg(unix)]
+fn resume_program(exe: &Path, path: Option<&std::ffi::OsStr>) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let real = exe.canonicalize().ok()?;
+    let runnable = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    let first = path.and_then(|p| std::env::split_paths(p).map(|dir| dir.join("lig")).find(|c| runnable(c)));
+    if first.and_then(|p| p.canonicalize().ok()).as_ref() == Some(&real) {
+        return Some("lig".into());
+    }
+    let opt = crate::homebrew_opt(&real).filter(|opt| opt.canonicalize().ok().as_ref() == Some(&real));
+    opt.unwrap_or(real).to_str().map(str::to_string)
 }
 
 #[cfg(windows)]
@@ -3341,6 +3358,38 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn resume_records_name_lig_so_they_outlive_upgrades() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("lig-resume-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let exe = |p: &Path| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // Homebrew: the versioned binary, its `opt` link, and `bin/lig` on PATH.
+        let cellar = dir.join("Cellar/lig/1.4.8/bin/lig");
+        exe(&cellar);
+        std::fs::create_dir_all(dir.join("opt")).unwrap();
+        symlink(dir.join("Cellar/lig/1.4.8"), dir.join("opt/lig")).unwrap();
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        symlink(&cellar, dir.join("bin/lig")).unwrap();
+        let other = dir.join("other/lig");
+        exe(&other);
+        let path = |dirs: &[&str]| std::env::join_paths(dirs.iter().map(|d| dir.join(d))).unwrap();
+        let name = |p: &std::ffi::OsStr| resume_program(&cellar, Some(p)).unwrap();
+        assert_eq!(name(&path(&["empty", "bin"])), "lig");
+        // Another lig comes first on PATH: the path, through `opt`, not the version's folder.
+        assert_eq!(
+            name(&path(&["other", "bin"])),
+            dir.canonicalize().unwrap().join("opt/lig/bin/lig").to_str().unwrap()
+        );
+        assert_eq!(resume_program(&other, None).unwrap(), other.canonicalize().unwrap().to_str().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn tab_toggles_when_closed_and_navigates_when_open() {

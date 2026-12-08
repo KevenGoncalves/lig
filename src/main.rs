@@ -415,7 +415,7 @@ fn ps_quote(s: &str) -> String {
 
 /// Homebrew keeps each version in `Cellar/<formula>/<version>`, removed after an upgrade;
 /// `opt/<formula>` always links to the current one.
-fn homebrew_opt(exe: &Path) -> Option<PathBuf> {
+pub(crate) fn homebrew_opt(exe: &Path) -> Option<PathBuf> {
     let parts: Vec<_> = exe.components().collect();
     let cellar = parts.iter().rposition(|c| c.as_os_str() == "Cellar")?;
     let formula = parts.get(cellar + 1)?;

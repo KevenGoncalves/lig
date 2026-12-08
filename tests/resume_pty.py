@@ -82,7 +82,10 @@ class Resume(unittest.TestCase):
         (self.home / 'config/lig').mkdir(parents=True)
         (self.home / 'config/lig/config.toml').write_text(f'[behavior]\nprogram_resume = {str(enabled).lower()}\n')
         (self.home / 'helper.py').write_text(HELPER)
-        env = {'HOME': str(self.home), 'PATH': str(BIN.parent) + os.pathsep + os.environ['PATH'],
+        # `lig` on PATH is the lig under test, whatever its file is called.
+        (self.home / 'bin').mkdir()
+        (self.home / 'bin/lig').symlink_to(BIN)
+        env = {'HOME': str(self.home), 'PATH': str(self.home / 'bin') + os.pathsep + os.environ['PATH'],
                'TERM': 'xterm-256color', 'SHELL': SHELLS[shell], 'XDG_RUNTIME_DIR': str(self.home / 'runtime'),
                'XDG_CONFIG_HOME': str(self.home / 'config'), 'XDG_DATA_HOME': str(self.home / 'data'),
                'XDG_STATE_HOME': str(self.home / 'state'), 'ZDOTDIR': str(self.home), 'OSC7577_TOKEN': TOKEN,
@@ -150,8 +153,9 @@ class Resume(unittest.TestCase):
         self.assertEqual(first['pid'], str(self.pid))
         # Paths as the system reports them (macOS: /private/var for /var).
         real = os.path.realpath
-        self.assertEqual([real(argv[0]), *argv[1:3], real(argv[3]), *argv[4:]],
-                         [real(BIN), 'shell', '--shell', real(SHELLS[shell]), '--', 'nvim', '-S', '/x y'])
+        # `lig`, as PATH finds this lig: a trust rule for it outlives upgrades.
+        self.assertEqual([*argv[0:3], real(argv[3]), *argv[4:]],
+                         ['lig', 'shell', '--shell', real(SHELLS[shell]), '--', 'nvim', '-S', '/x y'])
         self.assertEqual(real(base64.b64decode(first['cwd']).decode()), real(self.home))
         self.assertLessEqual(abs(int(first['time']) - time.time()), 60)
         # The program ended: at the prompt, lig drops the record.

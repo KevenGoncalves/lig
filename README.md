@@ -392,7 +392,16 @@ its own: with `alias ls=eza`, an `ls.toml` makes `ls` complete from it and `eza`
   shows for each pane is the safety net.
 - **Rex**: with `program_resume = true` in `[behavior]`, a tab Rex restores brings back the
   program you had open there (Neovim and others that report themselves with OSC 7577) inside
-  Lig, in zsh, bash or fish, and quitting it leaves you at the shell, with the popup.
+  Lig, in zsh, bash or fish, and quitting it leaves you at the shell, with the popup. Lig then
+  shows itself as `lig shell` (no mirror), which Rex checks before it resumes the record; trust
+  it in Rex's `init.lua`:
+
+  ```lua
+  rex.set("resume.trust.lig", {
+    command = { "lig", "shell" },
+    flags = { ["--shell"] = { "keep", values = 1 }, ["--login"] = "keep" },
+  })
+  ```
 - **ssh**: `scp` and `rsync` complete paths on the host (`scp notes.txt pi:Doc` →
   `pi:Documents/`) when the login needs no password (a key, ssh-agent or a `ControlMaster`
   connection). `lig ssh admin@pi` logs in like `ssh` and brings the popup to the host's zsh,
