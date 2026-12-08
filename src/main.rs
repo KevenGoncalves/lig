@@ -779,7 +779,17 @@ fn update(check: bool, force: bool) -> Result<()> {
     let repo = env!("CARGO_PKG_REPOSITORY").trim_start_matches("https://github.com/");
     let curl = |args: &[&str]| -> Result<String> {
         let out = Command::new("curl")
-            .args(["-fsSL", "--connect-timeout", "10", "--max-time", "60"])
+            .args([
+                "-fsSL",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--connect-timeout",
+                "10",
+                "--max-time",
+                "60",
+            ])
             .args(args)
             .output()
             .context("running curl (is it installed?)")?;
@@ -833,7 +843,13 @@ fn update(check: bool, force: bool) -> Result<()> {
     })?;
     let result = (|| -> Result<()> {
         println!("lig: downloading {archive}");
-        run(Command::new("curl").args(["-fsSL", "--max-time", "300", "-o"]).arg(work.join(&archive)).arg(&url))?;
+        let https = ["--proto", "=https", "--proto-redir", "=https"];
+        run(Command::new("curl")
+            .args(["-fsSL", "--max-time", "300"])
+            .args(https)
+            .arg("-o")
+            .arg(work.join(&archive))
+            .arg(&url))?;
         std::fs::write(work.join(format!("{archive}.sha256")), curl(&[&sum_url])?)?;
         verify_checksum(&work, &archive)?;
         // Windows' tar also reads zip files.

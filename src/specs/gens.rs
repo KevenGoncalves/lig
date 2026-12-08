@@ -1342,7 +1342,8 @@ fn urlencode(s: &str) -> String {
 }
 
 fn http_json(cx: &GenCtx, url: &str, accept: Option<&str>) -> Option<serde_json::Value> {
-    let mut argv = vec!["curl", "-fsSL", "--max-time", "4", "-A", "lig (https://github.com/lig autocomplete)"];
+    let mut argv = vec!["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "4"];
+    argv.extend(["-A", "lig (https://github.com/lig autocomplete)"]);
     let header;
     if let Some(a) = accept {
         header = format!("Accept: {a}");
@@ -1556,7 +1557,8 @@ fn cached_download(cx: &GenCtx, url: &str, file: &str, max_age: std::time::Durat
         let tmp = path.with_extension(format!("{}.part", std::process::id()));
         let _ = std::fs::create_dir_all(path.parent()?);
         let tmp_s = tmp.to_string_lossy().into_owned();
-        if cx.run(&["curl", "-fsSL", "--max-time", "8", "-o", &tmp_s, url]).is_some() {
+        let https = ["--proto", "=https", "--proto-redir", "=https"];
+        if cx.run(&[&["curl", "-fsSL", "--max-time", "8"][..], &https, &["-o", &tmp_s, url]].concat()).is_some() {
             let _ = std::fs::rename(&tmp, &path);
         } else {
             let _ = std::fs::remove_file(&tmp);
@@ -1750,6 +1752,10 @@ pub fn flathub() -> Generator {
         let online = cx.run(&[
             "curl",
             "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
             "--max-time",
             "4",
             "-A",
