@@ -978,7 +978,9 @@ impl Engine {
     }
 
     fn files(&mut self, cx: &mut Cx<'_>, folders_only: bool) {
-        if folders_only && cx.only_paths {
+        // Next to generated values (zoxide's directories for `z`) only once a path is typed:
+        // then it's folders being walked, and Enter and Back crowd out nothing.
+        if folders_only && (cx.only_paths || cx.word.value.contains(is_sep)) {
             folder_navigation(cx);
         }
         let cur = &cx.word.clone();
@@ -2265,14 +2267,16 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn zoxide_comes_after_local_folders() {
+    fn zoxide_comes_after_local_folders_and_paths_get_enter_and_back() {
         let (mut e, env) = engine();
         let frecent = spec::gen_fn("zoxide:dirs", |_| vec![spec::sug("~/far/away")]).unfiltered();
         e.insert_spec(cmd("jump", "").arg(arg("dir").folders().generator(frecent)));
         let c = e.complete("jump ", &env, true, false).items;
         let names: Vec<&str> = c.iter().map(|s| s.label.as_str()).collect();
-        // Like `z` itself, a folder here comes before a frecent one.
+        // Like `z` itself, a folder here comes before a frecent one; no Back next to them.
         assert_eq!(names, ["sub dir/", "~/far/away"]);
+        let c = e.complete("jump sub\\ dir/", &env, true, false).items;
+        assert_eq!((c[0].kind, c[1].kind), (Kind::Execute, Kind::Back), "{c:?}");
     }
 
     // POSIX paths and quoting; Windows has its own tests.
