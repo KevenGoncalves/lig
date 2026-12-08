@@ -266,7 +266,9 @@ pub struct Behavior {
     /// `"shell"` (what the shell's own Tab offers, in zsh, bash and fish) and `"argc"`
     /// ([argc-completions](https://github.com/sigoden/argc-completions), once set up).
     pub completers: Vec<String>,
-    /// Build specs for other commands from their `--help` output / man page.
+    /// Build specs for other commands from their `--help` output / man page. Only programs
+    /// found in an absolute folder on `PATH` are run for it: one found through a relative
+    /// folder (`.`) is the current folder's, which may be anything.
     pub help_parsing: bool,
     /// Kill `--help` / `man` after this many milliseconds.
     pub help_timeout_ms: u64,

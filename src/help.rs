@@ -178,7 +178,9 @@ impl HelpLoader {
             .map(|(_, v)| v.clone())
             .or_else(|| std::env::var("PATH").ok())
             .unwrap_or_default();
-        let Some(exe) = which(&argv[0], &path) else {
+        // A relative folder on PATH (`.`, `bin`) finds programs in the current folder, which
+        // may be anything: their `--help` is run only when asked for (`lig specs new`).
+        let Some(exe) = which(&argv[0], &path).filter(|exe| self.any_program || exe.is_absolute()) else {
             self.mem.insert(key, None);
             return Lookup::Found(None);
         };
@@ -592,6 +594,28 @@ fn parse_positional(left: &str, desc: &str) -> Option<crate::spec::Arg> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_folder_on_path_is_not_looked_in() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("lig-relpath-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tool = dir.join("tool");
+        std::fs::write(&tool, "#!/usr/bin/env python3\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let lookup = |path: String| {
+            let mut loader = HelpLoader::new(Duration::from_secs(1), vec![]);
+            loader.lookup(&["tool".into()], &dir, &[("PATH".into(), path)], false)
+        };
+        // `.` (here: the way to `dir` from where the test runs) finds the folder's own `tool`.
+        let up = "../".repeat(std::env::current_dir().unwrap().components().count() - 1);
+        let relative = format!("{up}{}", dir.strip_prefix("/").unwrap().display());
+        assert!(matches!(lookup(relative), Lookup::Found(None)));
+        // An absolute folder's is found; its `--help` is still to run.
+        assert!(matches!(lookup(dir.display().to_string()), Lookup::NeedsRun));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn pruning_keeps_what_was_used_lately() {
