@@ -474,6 +474,7 @@ Thanks to the contributors:
 - [@mjsteinbaugh](https://github.com/mjsteinbaugh)
 - [@nadelacruz-00](https://github.com/nadelacruz-00)
 - [@oldmanniko-dev](https://github.com/oldmanniko-dev)
+- [@radiosilence](https://github.com/radiosilence)
 - [@romainharlaut](https://github.com/romainharlaut)
 - [@rrittste](https://github.com/rrittste)
 - [@techwizrd](https://github.com/techwizrd)
