@@ -2428,6 +2428,7 @@ mod tests {
     #[test]
     fn git_add_lists_files_as_before_without_badges() {
         let (mut e, mut env) = engine();
+        e.cfg.git_status_badges = false;
         let dir = env.cwd.join("git-add-plain-test");
         std::fs::create_dir(&dir).unwrap();
         let git = |args: &[&str]| {

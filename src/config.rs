@@ -351,7 +351,7 @@ impl Default for Behavior {
             online: true,
             history: true,
             history_success_only: false,
-            git_status_badges: false,
+            git_status_badges: true,
             generator_timeout_ms: 5000,
             generator_cache_ms: 5000,
             disabled_commands: vec![],
@@ -414,10 +414,10 @@ mod parse_tests {
     }
 
     #[test]
-    fn git_status_badges_are_opt_in() {
-        assert!(!Config::default().behavior.git_status_badges);
-        assert!(toml::to_string_pretty(&Config::default()).unwrap().contains("git_status_badges = false"));
-        assert!(Config::parse("[behavior]\ngit_status_badges = true\n").unwrap().behavior.git_status_badges);
+    fn git_status_badges_are_on_by_default() {
+        assert!(Config::default().behavior.git_status_badges);
+        assert!(toml::to_string_pretty(&Config::default()).unwrap().contains("git_status_badges = true"));
+        assert!(!Config::parse("[behavior]\ngit_status_badges = false\n").unwrap().behavior.git_status_badges);
     }
 }
 

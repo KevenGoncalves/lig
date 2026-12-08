@@ -297,7 +297,7 @@ hide_variable_values = []  # also mask these $VARS' values: ["GH_*", "*_URL"], "
 online = true              # search package registries as you type
 history = true             # keep the commands that ran, for Ctrl+R
 history_success_only = false  # keep only those that ran without error
-git_status_badges = false  # mark what `git add` offers with what's left to stage
+git_status_badges = true   # mark what `git add` offers with what's left to stage
 completers = []            # for commands with no spec: ["shell", "argc"], see below
 disabled_commands = []     # never show the popup for these
 
@@ -309,13 +309,13 @@ match_fg = "214"           # also bg, fg, selected_fg, description_fg, border_fg
 folder = "📁"              # a glyph,
 git-branch = { color = "208" }               # a color,
 "*.rs" = { glyph = "🦀", color = "#dea584" }  # or both; by extension or file name too
-git-added = { glyph = "+", color = "40" }    # Git status badges (git_status_badges = true)
+git-added = { glyph = "+", color = "40" }    # Git status badges (git_status_badges)
 ```
 
-With `git_status_badges = true`, the files and folders `git add` offers show what's left to
-stage: `A` (added), `M` (modified) or `D` (deleted), and a circled letter once everything in
-them is staged. `git-added`, `git-modified` and `git-deleted` in `[icons]` change the circled
-glyph (text or a Nerd Font glyph, not an emoji; `""` hides it) and the color of both.
+The files and folders `git add` offers show what's left to stage: `A` (added), `M` (modified)
+or `D` (deleted), and a circled letter once everything in them is staged (`git_status_badges =
+false` turns them off). `git-added`, `git-modified` and `git-deleted` in `[icons]` change the
+circled glyph (text or a Nerd Font glyph, not an emoji; `""` hides it) and the color of both.
 
 With `toggle_only = true`, Lig keeps the popup closed while you type. Press the key in
 `keys.toggle` (`Ctrl+Space` by default) to open it; while open, suggestions continue to update
