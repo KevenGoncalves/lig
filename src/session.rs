@@ -55,6 +55,9 @@ const HOST_FIRST_ASK: Duration = Duration::from_millis(100);
 /// cmd's prompt marker arrives ahead of the prompt it marks (ConPTY passes it through
 /// before drawing), so the input starts where the cursor rests once output pauses this long.
 const PROMPT_SETTLE: Duration = Duration::from_millis(30);
+/// How long the shell's output waits for the rest of an escape string before it goes out
+/// as it is (Windows, see `seqjoin.rs`): the program may have died halfway through an image.
+const JOIN_WAIT: Duration = Duration::from_millis(150);
 /// How often a running session looks for a new theme in `config.toml` (when it draws, and
 /// while the popup is open).
 const CONFIG_POLL: Duration = Duration::from_millis(250);
@@ -860,6 +863,7 @@ pub fn run(shell: PathBuf, login: bool, resume: Vec<String>, token: Option<Strin
         shell_pty: pty_handle,
         parser,
         osc: OscFilter::new(relay.is_some()),
+        join: cfg!(windows).then(Default::default),
         images: Default::default(),
         relay,
         resume_line: if resume_file.is_some() { ResumeLine::Waiting } else { ResumeLine::None },
@@ -914,6 +918,7 @@ pub fn run(shell: PathBuf, login: bool, resume: Vec<String>, token: Option<Strin
         last_output: Instant::now(),
     };
     s.event_loop(&rx);
+    s.flush_join(true);
 
     s.clear_popup();
     let _ = std::fs::remove_file(&s.insert_file);
@@ -1306,6 +1311,8 @@ struct Session {
     parser: vt100::Parser,
     osc: OscFilter,
     images: crate::images::Placements,
+    /// Windows: keeps the shell's escape strings (images) whole for the console (issue #77).
+    join: Option<crate::seqjoin::SeqJoin>,
     /// Program resume (see resume.rs), with `behavior.program_resume` on.
     relay: Option<crate::resume::Relay>,
     /// The program lig was started to resume, run at the first prompt.
@@ -1435,6 +1442,10 @@ impl Session {
             if let Some(w) = self.resync_wake() {
                 deadline = Some(deadline.map_or(w, |d| d.min(w)));
             }
+            if let Some(since) = self.join.as_ref().and_then(crate::seqjoin::SeqJoin::held_since) {
+                let w = since + JOIN_WAIT;
+                deadline = Some(deadline.map_or(w, |d| d.min(w)));
+            }
             if let Some(w) = self.shell_answer_due() {
                 deadline = Some(deadline.map_or(w, |d| d.min(w)));
             }
@@ -1486,6 +1497,7 @@ impl Session {
                     Ok(ev) => ev,
                     Err(RecvTimeoutError::Timeout) => {
                         self.expire_cursor_input();
+                        self.flush_join(false);
                         if self.drawn.is_some()
                             && self.config_checked.elapsed() >= CONFIG_POLL
                             && !self.reload_theme()
@@ -1767,6 +1779,24 @@ impl Session {
         self.foreign_checked = Instant::now();
     }
 
+    /// The shell's output, out to the terminal; on Windows through [`crate::seqjoin`]. lig's
+    /// own drawing uses [`Self::write_out`]: it goes out before a string still coming.
+    fn write_child(&mut self, bytes: &[u8]) {
+        match self.join.as_mut().map(|j| j.feed(bytes)) {
+            Some(out) => self.write_out(&out),
+            None => self.write_out(bytes),
+        }
+    }
+
+    /// What the joiner holds goes out: it waited long enough, or (`now`) lig is ending.
+    fn flush_join(&mut self, now: bool) {
+        let due = |since: Instant| now || since.elapsed() >= JOIN_WAIT;
+        if let Some(j) = self.join.as_mut().filter(|j| j.held_since().is_some_and(due)) {
+            let held = j.take();
+            self.write_out(&held);
+        }
+    }
+
     fn write_out(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
@@ -1979,6 +2009,11 @@ impl Session {
         let mut marks = prompt_marks(&fwd).into_iter().peekable();
         let mut msgs = msgs.into_iter().peekable();
         let mut at = 0;
+        // lig's own bytes so far (erasing the popup) go out first: the shell's output may be
+        // held back, and must not carry them into a string.
+        if self.join.is_some() {
+            self.write_out(&std::mem::take(&mut w));
+        }
         loop {
             let next_msg = msgs.peek().map(|&(pos, _)| pos);
             let Some(pos) = next_msg.into_iter().chain(marks.peek().copied()).min() else { break };
@@ -1987,7 +2022,8 @@ impl Session {
             at = pos;
             if next_msg == Some(pos) {
                 let (_, m) = msgs.next().unwrap();
-                self.write_out(&std::mem::take(&mut w));
+                let out = std::mem::take(&mut w);
+                self.write_child(&out);
                 self.on_msg(m);
             } else {
                 marks.next();
@@ -1999,7 +2035,7 @@ impl Session {
             }
         }
         w.extend_from_slice(&fwd[at..]);
-        self.write_out(&w);
+        self.write_child(&w);
         if shell_queries > 0
             && let Some(r) = &mut self.resync
         {

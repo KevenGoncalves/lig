@@ -29,6 +29,7 @@ mod procfs;
 mod pty;
 mod remote;
 mod resume;
+mod seqjoin;
 mod session;
 mod spec;
 mod specs;
