@@ -6,8 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use regex_automata::meta::Regex;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::config::{Config, IconOverride};
 use crate::spec::{GitChange, GitStatus, Icon, Kind};
@@ -100,20 +99,14 @@ pub(crate) fn is_git_status_name(name: &str) -> bool {
     GIT_CHANGES.iter().any(|change| git_status_name(*change) == name)
 }
 
+/// A badge glyph a terminal draws at a known width: text or a Nerd Font glyph, not an emoji
+/// (terminals disagree on how wide those are, which would bend the popup's columns).
 fn is_git_status_glyph(glyph: &str) -> bool {
-    static EMOJI_STYLE: OnceLock<Regex> = OnceLock::new();
-    glyph.is_empty()
-        || (glyph.width() > 0
-            && !glyph.chars().any(char::is_control)
-            && !EMOJI_STYLE
-                .get_or_init(|| {
-                    Regex::new(concat!(
-                        r"[\p{Emoji_Presentation}\p{Emoji_Modifier}\u{fe0f}\u{20e3}]",
-                        r"|\p{Extended_Pictographic}\u{200d}",
-                    ))
-                    .expect("valid emoji presentation pattern")
-                })
-                .is_match(glyph))
+    let emoji = |c: char| {
+        matches!(c, '\u{fe0f}' | '\u{20e3}' | '\u{1f000}'..='\u{1faff}')
+            || (matches!(c, '\u{2300}'..='\u{2bff}') && c.width() == Some(2))
+    };
+    glyph.is_empty() || (glyph.width() > 0 && !glyph.chars().any(|c| c.is_control() || emoji(c)))
 }
 
 /// An `[icons]` key as looked up: lowercase; `_` as `-` in names (`git_branch`).
@@ -538,10 +531,10 @@ mod tests {
 
     #[test]
     fn git_status_badges_keep_text_and_nerd_font_glyphs() {
-        for glyph in ["[+]", "Ⓜ\u{fe0e}", "\u{f024}", "क्\u{200d}ष"] {
+        for glyph in ["[+]", "Ⓜ\u{fe0e}", "\u{f024}", "क्\u{200d}ष", "★", "✓", "追"] {
             assert!(is_git_status_glyph(glyph));
         }
-        for glyph in ["🟢", "⌚\u{fe0e}", "Ⓜ\u{fe0f}", "1\u{20e3}", "🏳\u{200d}⚧"] {
+        for glyph in ["🟢", "⌚\u{fe0e}", "Ⓜ\u{fe0f}", "1\u{20e3}", "🏳\u{200d}⚧", "✅", "🎉"] {
             let map = overrides(&[("git-modified".to_string(), IconOverride::Glyph(glyph.into()))].into());
             assert_eq!(git_status_with(Some(&map), GitStatus::new(GitChange::Modified, true)).0, "Ⓜ\u{fe0e}");
         }
