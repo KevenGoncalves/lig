@@ -297,6 +297,7 @@ hide_variable_values = []  # also mask these $VARS' values: ["GH_*", "*_URL"], "
 online = true              # search package registries as you type
 history = true             # keep the commands that ran, for Ctrl+R
 history_success_only = false  # keep only those that ran without error
+git_status_badges = false  # mark what `git add` offers with what's left to stage
 completers = []            # for commands with no spec: ["shell", "argc"], see below
 disabled_commands = []     # never show the popup for these
 
@@ -308,19 +309,13 @@ match_fg = "214"           # also bg, fg, selected_fg, description_fg, border_fg
 folder = "📁"              # a glyph,
 git-branch = { color = "208" }               # a color,
 "*.rs" = { glyph = "🦀", color = "#dea584" }  # or both; by extension or file name too
-
-["generator:git:add"]
-git_status_badges = true                     # set false to hide all Git file and folder badges
-git-added = { color = "40" }                 # Git status badge color
-git-deleted = { color = "#f38ba8" }
-# git-modified = "\uF044"                     # replace the staged glyph with a Nerd Font glyph
+git-added = { glyph = "+", color = "40" }    # Git status badges (git_status_badges = true)
 ```
 
-Git status badges show `A`, `M`, and `D` for unstaged changes. A circled letter means the file has
-staged changes and nothing left to stage. A folder gets a circled badge once all changes inside it
-are staged. In `["generator:git:add"]`, each status override customizes the staged glyph and
-the color shared by both variants. Use a text or Nerd Font glyph, or an empty string to hide that
-status. The same settings apply to older Git add and stage specs that use `git:unstaged`.
+With `git_status_badges = true`, the files and folders `git add` offers show what's left to
+stage: `A` (added), `M` (modified) or `D` (deleted), and a circled letter once everything in
+them is staged. `git-added`, `git-modified` and `git-deleted` in `[icons]` change the circled
+glyph (text or a Nerd Font glyph, not an emoji; `""` hides it) and the color of both.
 
 With `toggle_only = true`, Lig keeps the popup closed while you type. Press the key in
 `keys.toggle` (`Ctrl+Space` by default) to open it; while open, suggestions continue to update

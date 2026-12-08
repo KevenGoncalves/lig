@@ -1174,10 +1174,7 @@ fn list_icons() {
         let alt = fallback.get(i).filter(|_| nerd).map_or(String::new(), |(ug, ..)| format!("   (unicode: {ug})"));
         println!("  \x1b[{c}m{g}\x1b[0m  {name:<12} {what}{alt}");
     }
-    println!(
-        "\nConfigure icons in [icons] and Git badges in [\"generator:git:add\"] in {}.",
-        config::config_path().display()
-    );
+    println!("\nChange any of them in the [icons] section of {}.", config::config_path().display());
 }
 
 fn preview(args: PreviewArgs) {

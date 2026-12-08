@@ -155,7 +155,10 @@ struct Cx<'a> {
     offer_dot: bool,
     /// The command whose arguments are being completed (`nvim` in `sudo nvim `).
     command: String,
+    /// Completing `git add` or `git stage`, whose older specs list files with `git:unstaged`.
     git_add: bool,
+    /// `behavior.git_status_badges`: `git add` lists files with what is left to stage.
+    git_badges: bool,
     /// The argument has no generated values, so `.`, Enter and Back don't crowd them out.
     only_paths: bool,
     /// The shell needs asking (see [`Completion::ask_shell`]).
@@ -164,7 +167,7 @@ struct Cx<'a> {
 
 impl Cx<'_> {
     fn git_status_generator(&self, g: &Generator) -> bool {
-        g.id == "git:add" || (g.id == "git:unstaged" && self.git_add)
+        self.git_badges && (g.id == "git:add" || (g.id == "git:unstaged" && self.git_add))
     }
 
     /// Something needs to run before the suggestions are complete.
@@ -402,6 +405,7 @@ impl Engine {
             offer_dot: false,
             command: String::new(),
             git_add: false,
+            git_badges: self.cfg.git_status_badges,
             only_paths: true,
             ask_shell: None,
         };
@@ -838,7 +842,12 @@ impl Engine {
                 return;
             }
             _ => {
-                let upgraded = (git_worktree && g.id == "git:unstaged").then(|| specs::gens::git_worktree(&g.id));
+                // With badges on, `git add` lists files with their status; off, as it always did.
+                let upgraded = match g.id.as_str() {
+                    "git:unstaged" if git_worktree => Some(specs::gens::git_worktree(&g.id)),
+                    "git:add" if !git_worktree => Some(specs::gens::git_changed(specs::gens::Changes::Unstaged)),
+                    _ => None,
+                };
                 let defs = Arc::new(self.run_generator(upgraded.as_ref().unwrap_or(g), cx));
                 let generated = Generated { at: Instant::now(), prompt_stamp, defs: Arc::clone(&defs) };
                 self.gen_cache.insert(key, generated.clone());
@@ -2267,6 +2276,7 @@ mod tests {
             }
         }
         let (mut e, mut env) = engine();
+        e.cfg.git_status_badges = true;
         let path = env.cwd.join("git-add-test");
         std::fs::create_dir(&path).unwrap();
         let repo = TestRepo(path);
@@ -2412,6 +2422,29 @@ mod tests {
             assert!(items.iter().any(|s| s.label == name && s.git_status == status), "{name}");
         }
         assert!(items.iter().all(|s| !s.insert.chars().any(char::is_control)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_add_lists_files_as_before_without_badges() {
+        let (mut e, mut env) = engine();
+        let dir = env.cwd.join("git-add-plain-test");
+        std::fs::create_dir(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").current_dir(&dir).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q"]);
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/new.txt"), "new").unwrap();
+        std::fs::write(dir.join("top.txt"), "new").unwrap();
+        env.cwd = dir.clone();
+        let with = |e: &mut Engine, line| e.complete(line, &env, true, false).items;
+        let plain = with(&mut e, "git add ");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(plain.iter().all(|s| s.git_status.is_none()), "{plain:?}");
+        assert!(plain.iter().any(|s| s.label == "sub/new.txt"), "{plain:?}");
+        assert!(plain.iter().any(|s| s.label == "top.txt"), "{plain:?}");
     }
 
     #[test]

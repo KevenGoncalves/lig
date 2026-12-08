@@ -42,11 +42,10 @@ pub struct Config {
     /// `lig icons` lists them), `"*.rs"` for files by extension, or a file name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub icons: BTreeMap<String, IconOverride>,
-    #[serde(rename = "generator:git:add", deserialize_with = "deserialize_git_add")]
-    pub git_add: GitAddConfig,
 }
 
-/// A glyph, a color, or both for a configurable icon.
+/// An `[icons]` entry: just a glyph (`folder = "📁"`), or a glyph and/or a
+/// color (`option = { color = "214" }`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum IconOverride {
@@ -60,40 +59,6 @@ pub struct IconStyle {
     pub glyph: Option<String>,
     /// `"#rrggbb"`, a 256-color number, or `"default"`.
     pub color: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct GitAddConfig {
-    /// Show colored Git status badges beside changed files and folders.
-    #[serde(serialize_with = "serialize_badge_toggle")]
-    pub git_status_badges: Option<bool>,
-    #[serde(rename = "git-added", skip_serializing_if = "Option::is_none")]
-    pub added: Option<IconOverride>,
-    #[serde(rename = "git-modified", skip_serializing_if = "Option::is_none")]
-    pub modified: Option<IconOverride>,
-    #[serde(rename = "git-deleted", skip_serializing_if = "Option::is_none")]
-    pub deleted: Option<IconOverride>,
-}
-
-const DEFAULT_GIT_STATUS_BADGES: bool = true;
-
-fn serialize_badge_toggle<S: serde::Serializer>(enabled: &Option<bool>, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_bool(enabled.unwrap_or(DEFAULT_GIT_STATUS_BADGES))
-}
-
-fn deserialize_git_add<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<GitAddConfig, D::Error> {
-    use serde::de::Error;
-
-    let mut normalized = toml::Table::new();
-    for (key, value) in toml::Table::deserialize(deserializer)? {
-        let name = crate::icons::normalize(&key);
-        let key = if crate::icons::is_git_status_name(&name) { name } else { key };
-        if normalized.insert(key.clone(), value).is_some() {
-            return Err(D::Error::custom(format!("duplicate Git badge key {key:?}")));
-        }
-    }
-    toml::Value::Table(normalized).try_into().map_err(D::Error::custom)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,9 +87,6 @@ pub struct Ui {
     /// `"auto"` (Nerd Font glyphs when the terminal/fonts have them),
     /// `"nerd"`, `"unicode"` or `"none"`.
     pub icons: String,
-    /// Effective Git badge visibility. Accept the old `[ui]` key as a fallback.
-    #[serde(skip_serializing)]
-    pub git_status_badges: bool,
     /// `"rounded"`, `"square"` or `"none"`.
     pub border: String,
     /// `"compact"`, `"normal"` or `"relaxed"` (most space).
@@ -289,6 +251,10 @@ pub struct Behavior {
     pub history: bool,
     /// Keep only the commands that ran without error (exit status 0) in `history`.
     pub history_success_only: bool,
+    /// Mark the files and folders `git add` offers with what is left to stage: `A`, `M` or
+    /// `D`, circled once everything in them is staged (`[icons]` `git-added`, `git-modified`
+    /// and `git-deleted` change the circled glyph and the color).
+    pub git_status_badges: bool,
     /// Kill generator commands after this many milliseconds. zsh's own completion
     /// (`completers = ["shell"]`) answers nothing past it too.
     pub generator_timeout_ms: u64,
@@ -324,7 +290,6 @@ impl Default for Ui {
             description_position: "right".into(),
             description_lines: 3,
             icons: "auto".into(),
-            git_status_badges: DEFAULT_GIT_STATUS_BADGES,
             border: "rounded".into(),
             density: "normal".into(),
             theme: "default".into(),
@@ -386,6 +351,7 @@ impl Default for Behavior {
             online: true,
             history: true,
             history_success_only: false,
+            git_status_badges: false,
             generator_timeout_ms: 5000,
             generator_cache_ms: 5000,
             disabled_commands: vec![],
@@ -403,8 +369,6 @@ impl Config {
         let mut c = toml::from_str::<Config>(text)?;
         // `[colors]`, over the older `[ui.colors]`; drawing reads them from `ui`.
         c.ui.colors = c.colors.clone().or(std::mem::take(&mut c.ui.colors));
-        c.ui.git_status_badges = c.git_add.git_status_badges.unwrap_or(c.ui.git_status_badges);
-        c.git_add.git_status_badges = Some(c.ui.git_status_badges);
         Ok(c)
     }
 
@@ -450,23 +414,10 @@ mod parse_tests {
     }
 
     #[test]
-    fn git_status_badges_use_generator_config_with_legacy_fallback() {
-        let legacy = Config::parse("[ui]\ngit_status_badges = false").unwrap();
-        assert!(!legacy.ui.git_status_badges);
-        let canonical =
-            Config::parse("[ui]\ngit_status_badges = true\n[\"generator:git:add\"]\ngit_status_badges = false")
-                .unwrap();
-        assert!(!canonical.ui.git_status_badges);
-        let icons_only =
-            Config::parse("[ui]\ngit_status_badges = false\n[\"generator:git:add\"]\nGit_Added = '+'").unwrap();
-        assert!(!icons_only.ui.git_status_badges);
-        assert!(matches!(icons_only.git_add.added, Some(super::IconOverride::Glyph(glyph)) if glyph == "+"));
-
-        for (config, enabled) in [(Config::default(), true), (legacy, false)] {
-            let defaults: toml::Table = toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();
-            assert!(defaults["ui"].get("git_status_badges").is_none());
-            assert_eq!(defaults["generator:git:add"]["git_status_badges"].as_bool(), Some(enabled));
-        }
+    fn git_status_badges_are_opt_in() {
+        assert!(!Config::default().behavior.git_status_badges);
+        assert!(toml::to_string_pretty(&Config::default()).unwrap().contains("git_status_badges = false"));
+        assert!(Config::parse("[behavior]\ngit_status_badges = true\n").unwrap().behavior.git_status_badges);
     }
 }
 

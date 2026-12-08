@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use regex_automata::meta::Regex;
 use unicode_width::UnicodeWidthStr;
 
-use crate::config::{Config, GitAddConfig, IconOverride};
+use crate::config::{Config, IconOverride};
 use crate::spec::{GitChange, GitStatus, Icon, Kind};
 
 const UNKNOWN: u8 = 0;
@@ -124,7 +124,7 @@ pub(crate) fn normalize(key: &str) -> String {
 
 /// Load icon overrides once, before drawing.
 pub fn set_overrides(config: &Config) {
-    let _ = OVERRIDES.set(overrides(&config.icons, &config.git_add));
+    let _ = OVERRIDES.set(overrides(&config.icons));
 }
 
 fn icon_parts(value: &IconOverride) -> (Option<&str>, Option<&str>) {
@@ -134,7 +134,7 @@ fn icon_parts(value: &IconOverride) -> (Option<&str>, Option<&str>) {
     }
 }
 
-fn overrides(icons: &BTreeMap<String, IconOverride>, git_add: &GitAddConfig) -> Overrides {
+fn overrides(icons: &BTreeMap<String, IconOverride>) -> Overrides {
     let mut map = HashMap::new();
     for (key, value) in icons {
         let mut name = normalize(key);
@@ -148,17 +148,6 @@ fn overrides(icons: &BTreeMap<String, IconOverride>, git_add: &GitAddConfig) -> 
             continue;
         }
         map.insert(name, icon_parts(value));
-    }
-    for (change, value) in [
-        (GitChange::Added, git_add.added.as_ref()),
-        (GitChange::Modified, git_add.modified.as_ref()),
-        (GitChange::Deleted, git_add.deleted.as_ref()),
-    ] {
-        if let Some(value) = value {
-            let (glyph, color) = icon_parts(value);
-            let entry = map.entry(git_status_name(change).into()).or_default();
-            *entry = (glyph.or(entry.0), color.or(entry.1));
-        }
     }
     let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
     map.into_iter()
@@ -501,7 +490,7 @@ mod tests {
             ("Git_Branch".to_string(), IconOverride::Glyph("B".into())),
         ]
         .into();
-        let map = overrides(&icons, &GitAddConfig::default());
+        let map = overrides(&icons);
         let get = |kind, icon, label: &str| apply(&map, kind, icon, label, default_glyph(kind, icon, label, true));
         assert_eq!(get(Kind::File, None, "BUILD_NOTES").0, "N");
         assert_eq!(get(Kind::Arg, Some(Icon::GitBranch), "main").0, "B");
@@ -514,16 +503,13 @@ mod tests {
         let config: crate::config::Config = toml::from_str(
             r##"
             [icons]
-            Git_Added = { glyph = "old", color = "40" }
-            git-modified = "~"
+            Git_Added = { glyph = "[+]", color = "40" }
+            git-modified = { glyph = "~", color = "205" }
             git-deleted = { color = "#f38ba8" }
-            ["generator:git:add"]
-            git-added = "[+]"
-            git-modified = { color = "205" }
             "##,
         )
         .unwrap();
-        let map = overrides(&config.icons, &config.git_add);
+        let map = overrides(&config.icons);
         let staged = |change| git_status_with(Some(&map), GitStatus::new(change, true));
         let unstaged = |change| git_status_with(Some(&map), GitStatus::new(change, false));
         assert_eq!(staged(Added), ("[+]", "Ⓐ", "38;5;40"));
@@ -540,7 +526,7 @@ mod tests {
             ("git-modified".into(), IconOverride::Glyph("\x1b[2J".into())),
             ("git-deleted".into(), IconOverride::Glyph("\u{301}".into())),
         ];
-        let map = overrides(&entries.into(), &GitAddConfig::default());
+        let map = overrides(&entries.into());
         assert_eq!(git_status_with(Some(&map), GitStatus::new(Added, true)).0, "");
         assert_eq!(git_status_with(Some(&map), GitStatus::new(Added, false)).0, "");
         assert_eq!(git_status_with(Some(&map), GitStatus::new(Modified, true)).0, "Ⓜ\u{fe0e}");
@@ -556,8 +542,7 @@ mod tests {
             assert!(is_git_status_glyph(glyph));
         }
         for glyph in ["🟢", "⌚\u{fe0e}", "Ⓜ\u{fe0f}", "1\u{20e3}", "🏳\u{200d}⚧"] {
-            let git_add = GitAddConfig { modified: Some(IconOverride::Glyph(glyph.into())), ..Default::default() };
-            let map = overrides(&BTreeMap::new(), &git_add);
+            let map = overrides(&[("git-modified".to_string(), IconOverride::Glyph(glyph.into()))].into());
             assert_eq!(git_status_with(Some(&map), GitStatus::new(GitChange::Modified, true)).0, "Ⓜ\u{fe0e}");
         }
     }

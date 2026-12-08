@@ -248,17 +248,14 @@ pub fn layout_at(
     // Without a border the scrollbar takes its own column.
     let bar = 1 - b;
     let chrome_w = 2 * b + style.pad_l + style.pad_r + icon_w + bar;
-    let status_w = if ui.git_status_badges {
-        let width_limit = ui.width.resolve(cols).or_else(|| ui.max_width.resolve(cols)).unwrap_or(cols).min(cols);
-        items
-            .iter()
-            .filter_map(|s| s.git_status)
-            .map(|status| status_width(status, usize::from(width_limit.saturating_sub(chrome_w + 4))))
-            .max()
-            .unwrap_or(0) as u16
-    } else {
-        0
-    };
+    // A column for Git status badges, when any suggestion has one (`behavior.git_status_badges`).
+    let width_limit = ui.width.resolve(cols).or_else(|| ui.max_width.resolve(cols)).unwrap_or(cols).min(cols);
+    let status_w = items
+        .iter()
+        .filter_map(|s| s.git_status)
+        .map(|status| status_width(status, usize::from(width_limit.saturating_sub(chrome_w + 4))))
+        .max()
+        .unwrap_or(0) as u16;
     let chrome_w = chrome_w + status_w;
     // Capped before the cast to u16: a longer one would wrap around.
     let longest_name = items.iter().map(|s| s.label.width()).max().unwrap_or(1).min(usize::from(cols)) as u16;
@@ -707,12 +704,11 @@ mod tests {
                 assert_eq!(column(row), column(&rows[7]));
                 assert_eq!(strip(row).width(), usize::from(visible.rect.width));
             }
-            let mut hidden =
-                crate::config::Config::parse("[\"generator:git:add\"]\ngit_status_badges = false").unwrap();
-            hidden.ui.icons = icons.into();
-            let hidden_layout = at(&hidden.ui);
+            // Without statuses (badges off) there is no badge column.
+            let plain: Vec<Suggestion> = items.iter().cloned().map(|s| Suggestion { git_status: None, ..s }).collect();
+            let hidden_layout = layout(&ui, &plain, (30, 80), (2, 20), 0).unwrap();
             assert_eq!(hidden_layout.status_w, 0);
-            let rows = render(&hidden.ui, &hidden_layout, &items, 0, 0);
+            let rows = render(&ui, &hidden_layout, &plain, 0, 0);
             assert!(rows.iter().all(|row| !row.contains(['Ⓐ', 'Ⓜ', 'Ⓓ'])));
             assert!(column(&rows[1]) < column(&render(&ui, &visible, &items, 0, 0)[1]));
         }
