@@ -498,6 +498,7 @@ Thanks to the contributors:
 - [@vishudhshah](https://github.com/vishudhshah)
 - [@WWW4R4E](https://github.com/WWW4R4E)
 - [@xnmp](https://github.com/xnmp)
+- [@ZhichaoHong](https://github.com/ZhichaoHong)
 
 The specs in `specs/fig/` come from [withfig/autocomplete](https://github.com/withfig/autocomplete),
 © Hercules Labs Inc. and contributors, MIT licensed (see [`specs/fig/LICENSE`](specs/fig/LICENSE)).
