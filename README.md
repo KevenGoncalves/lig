@@ -364,7 +364,7 @@ and `"argc"` the [argc-completions](https://github.com/sigoden/argc-completions)
 they're set up in your shell.
 zsh is asked in a shell it forks, so a slow completer (one that lists a host's files over ssh)
 never holds up typing; meanwhile its answer for less of the same word stands in. One that takes
-longer than `LIG_SHELL_ASK_TIMEOUT` seconds (default 10), as one waiting for a password would,
+longer than `generator_timeout_ms` (5 seconds by default), as one waiting for a password would,
 answers nothing.
 
 An alias completes as the command it runs (`gco` as `git checkout`), unless it has a spec of

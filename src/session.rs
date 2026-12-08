@@ -725,6 +725,8 @@ pub fn run(shell: PathBuf, login: bool, resume: Vec<String>, token: Option<Strin
     let query_file = insert_file.with_extension("query");
     let cfg = Config::load();
     let mut cmd = shell_command(&shell, login);
+    // How long zsh works on what its Tab would offer before it answers nothing, in seconds.
+    cmd.env("LIG_SHELL_ASK_TIMEOUT", format!("{:.3}", cfg.behavior.generator_timeout_ms as f64 / 1000.0));
     // Program resume: zsh, bash and fish have the function that runs the program.
     let resumable = matches!(shell_name(&shell).as_str(), "zsh" | "bash" | "fish");
     let relay = (resumable && cfg.behavior.program_resume)

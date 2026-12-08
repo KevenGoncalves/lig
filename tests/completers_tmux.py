@@ -34,7 +34,7 @@ RC = {
 
 @unittest.skipUnless(shutil.which('tmux'), 'tmux is required')
 class CompletersTmux(unittest.TestCase):
-    def start(self, kind, completers='["shell"]', extra_env=None, rc_extra=''):
+    def start(self, kind, completers='["shell"]', extra_env=None, rc_extra='', behavior=''):
         shell = SHELLS[kind]
         if not shell:
             self.skipTest(f'{kind} is unavailable')
@@ -48,7 +48,7 @@ class CompletersTmux(unittest.TestCase):
         (home / name).write_text(text + rc_extra)
         # Ubuntu's /etc/zsh/zshrc runs compinit, which can stop to ask about folders' permissions.
         (home / '.zshenv').write_text('skip_global_compinit=1\n')
-        (home / '.config/lig/config.toml').write_text(f'[behavior]\ncompleters = {completers}\nhelp_parsing = false\n')
+        (home / '.config/lig/config.toml').write_text(f'[behavior]\ncompleters = {completers}\nhelp_parsing = false\n{behavior}')
         self.state = directory / 'state'
         env = {'HOME': str(home), 'ZDOTDIR': str(home), 'HISTFILE': str(home / '.history'), 'XDG_CONFIG_HOME': str(home / '.config'),
                'XDG_DATA_HOME': str(home / '.local/share'), 'XDG_CACHE_HOME': str(home / '.cache'),
@@ -140,8 +140,8 @@ class CompletersTmux(unittest.TestCase):
     def test_zsh_gives_up_on_a_completer_past_the_deadline(self):
         """A completer waiting for input nobody can give (ssh asking for a password) ends in an
         empty answer, not a spinner for good."""
-        rc = "LIG_SHELL_ASK_TIMEOUT=1\nslow() { :; }; _slow() { command sleep 32.7; compadd alpha }; compdef _slow slow\n"
-        self.start('zsh', rc_extra=rc)
+        rc = "slow() { :; }; _slow() { command sleep 32.7; compadd alpha }; compdef _slow slow\n"
+        self.start('zsh', rc_extra=rc, behavior='generator_timeout_ms = 1000\n')
         self.tmux('send-keys', '-t', 'test:0.0', '-l', 'slow ')
         self.wait('zsh not asked', lambda s: 'Asking zsh' in self.popup(s))
         self.wait('still asking past the deadline', lambda s: 'Asking zsh' not in self.popup(s), timeout=4)

@@ -251,7 +251,8 @@ pub struct Behavior {
     pub history: bool,
     /// Keep only the commands that ran without error (exit status 0) in `history`.
     pub history_success_only: bool,
-    /// Kill generator commands after this many milliseconds.
+    /// Kill generator commands after this many milliseconds. zsh's own completion
+    /// (`completers = ["shell"]`) answers nothing past it too.
     pub generator_timeout_ms: u64,
     /// Cache generator results for this long when the spec doesn't say.
     pub generator_cache_ms: u64,

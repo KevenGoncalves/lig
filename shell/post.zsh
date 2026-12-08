@@ -195,15 +195,17 @@ if [[ -o interactive && -z "$LIG_DISABLE" && -n "$LIG_TTY" && "$LIG_TTY" == "$TT
     vared _lig_ask_buf
   }
   # A completer that waits for input (ssh asking for a password or about a new host key) has
-  # nobody to answer it on the zpty: past the deadline the answer is empty.
-  typeset -g LIG_SHELL_ASK_TIMEOUT=${LIG_SHELL_ASK_TIMEOUT:-10}
+  # nobody to answer it on the zpty: past the deadline (lig's behavior.generator_timeout_ms, in
+  # seconds) the answer is empty.
+  typeset -g _lig_ask_timeout=${LIG_SHELL_ASK_TIMEOUT:-5}
+  builtin unset LIG_SHELL_ASK_TIMEOUT
   _lig_ask_run() {
     builtin zmodload zsh/zpty zsh/zselect zsh/datetime 2>/dev/null || return
     # Cancelled: the zpty is in a session of its own, so take it down by name; that hangs up
     # its terminal, which ends the completer's commands too.
     builtin trap 'builtin zpty -d _lig_w 2>/dev/null; builtin exit 1' TERM HUP
     local out= chunk
-    local deadline=$(( EPOCHREALTIME + LIG_SHELL_ASK_TIMEOUT ))
+    local deadline=$(( EPOCHREALTIME + _lig_ask_timeout ))
     builtin zpty _lig_w _lig_worker || return
     builtin zpty -w -n _lig_w $'\t'
     while (( EPOCHREALTIME < deadline )); do
