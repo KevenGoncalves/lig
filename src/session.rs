@@ -2625,6 +2625,17 @@ impl Session {
                 self.dismiss();
                 redraw = true;
             }
+            // Esc with only the loading message on screen takes it down, as it would the popup;
+            // Enter then runs the line without waiting for its suggestions.
+            if !self.popup_open()
+                && self.loading_message().is_some()
+                && self.bindings.action(&key) == Some(Action::Dismiss)
+            {
+                self.dismiss();
+                self.dismissed_by = Some((key.clone(), Instant::now()));
+                redraw = true;
+                continue;
+            }
             if !self.popup_open() {
                 if key != Key::ENTER {
                     self.just_accepted = false;

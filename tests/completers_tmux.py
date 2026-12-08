@@ -114,6 +114,15 @@ class CompletersTmux(unittest.TestCase):
         self.tmux('send-keys', '-t', 'test:0.0', '-l', 'l')
         self.wait('no answer once the completer finished', lambda s: 'alpha' in self.popup(s) and 'beta' not in self.popup(s), timeout=10)
 
+    def test_esc_takes_down_the_loading_message(self):
+        """Issue #80: with only "Asking zsh" on screen, Esc left it there until zsh answered."""
+        self.start('zsh', rc_extra="slow() { :; }; _slow() { sleep 3; compadd alpha }; compdef _slow slow\n")
+        self.tmux('send-keys', '-t', 'test:0.0', '-l', 'slow ')
+        self.wait('zsh not asked', lambda s: 'Asking zsh' in self.popup(s))
+        self.tmux('send-keys', '-t', 'test:0.0', 'Escape')
+        self.wait('the loading message stayed', lambda s: 'Asking zsh' not in s, timeout=1)
+        self.assertEqual(self.prompt(self.screen()), 'comp> slow')
+
     def test_zsh_answer_for_less_of_the_word_stands_in_while_zsh_works(self):
         """Typing on in a word shows the shorter word's answer, narrowed, until zsh answers."""
         self.start('zsh', rc_extra="slow() { :; }; _slow() { sleep 2; compadd alpha alfalfa beta }; compdef _slow slow\n")
