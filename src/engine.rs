@@ -707,6 +707,11 @@ impl Engine {
                     }
                 }
                 merged.subcommands.extend(sub.subcommands.iter().cloned());
+                // Arguments the spec writes out win: `--help` only says what they're called, a
+                // spec what they are (`template = "filepaths"`).
+                if !sub.args.is_empty() {
+                    merged.args = sub.args.clone();
+                }
                 merged.load_spec = None;
                 Arc::new(merged)
             }
@@ -1922,6 +1927,21 @@ mod tests {
         let labels: Vec<String> = labels(&mut e, &env, "mine -").into_iter().map(|r| r.0).collect();
         assert_eq!(labels.iter().filter(|l| l.contains("-r")).count(), 1, "{labels:?}");
         assert!(labels.contains(&"-r, --recursive".into()) && labels.contains(&"-x".into()), "{labels:?}");
+    }
+
+    #[test]
+    fn a_specs_own_arguments_win_over_loaded_ones() {
+        let (mut e, env) = engine();
+        e.insert_spec(cmd("helped", "").opt(opt("-o, --output", "Output file")).arg(arg("inputs")));
+        let mut ours = cmd("mine", "").arg(arg("file").files());
+        ours.load_spec = Some(LoadSpec::Name("helped".into()));
+        e.insert_spec(ours);
+        e.insert_spec(cmd("bare", "").load("helped"));
+        let names = |e: &mut Engine, line| labels(e, &env, line).into_iter().map(|r| r.0).collect::<Vec<_>>();
+        let mine = names(&mut e, "mine ");
+        assert!(mine.contains(&"file.txt".into()) && mine.contains(&"-o, --output".into()), "{mine:?}");
+        // Without arguments of its own, the loaded spec's stay.
+        assert!(!names(&mut e, "bare ").contains(&"file.txt".into()));
     }
 
     #[test]
