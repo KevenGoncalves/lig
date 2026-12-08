@@ -2349,7 +2349,8 @@ impl Session {
         if now < at {
             Some(at)
         } else {
-            let spins = self.cfg.ui.icons != "none" && self.loading_message().is_some();
+            let spins =
+                self.cfg.ui.icons != "none" && !crate::icons::loading_overridden() && self.loading_message().is_some();
             spins.then(|| now + crate::popup::SPINNER_STEP)
         }
     }

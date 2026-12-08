@@ -118,6 +118,11 @@ fn overrides(icons: &BTreeMap<String, IconOverride>) -> Overrides {
 
 /// `(glyph, SGR color)` for a suggestion: the built-in one, then the
 /// `[icons]` overrides from general to specific (kind, icon, `*.ext`, file name).
+/// `[icons] loading` names a glyph: it is shown instead of the turning spinner.
+pub fn loading_overridden() -> bool {
+    OVERRIDES.get().is_some_and(|map| map.get(kind_name(Kind::Info)).is_some_and(|(glyph, _)| glyph.is_some()))
+}
+
 pub fn glyph(kind: Kind, icon: Option<Icon>, label: &str, nerd: bool) -> (&'static str, &'static str) {
     let built_in = default_glyph(kind, icon, label, nerd);
     match OVERRIDES.get() {

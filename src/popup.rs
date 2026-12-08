@@ -365,7 +365,9 @@ pub fn render(ui: &Ui, l: &Layout, items: &[Suggestion], selected: usize, scroll
             Some(s) => {
                 if l.icon_w > 0 {
                     let (glyph, color) = crate::icons::glyph(s.kind, s.icon, &s.label, nerd);
-                    let glyph = if s.kind == Kind::Info { spinner_frame() } else { glyph };
+                    // The loading message's icon turns, unless `[icons] loading` names one.
+                    let spins = s.kind == Kind::Info && !crate::icons::loading_overridden();
+                    let glyph = if spins { spinner_frame() } else { glyph };
                     let color = if s.kind == Kind::Info { t.info_fg.as_str() } else { color };
                     line.push_str(&format!("\x1b[{color}m{}\x1b[{fg}m", fit(glyph, l.icon_w as usize)));
                 }
