@@ -266,6 +266,8 @@ Type as usual; the popup shows what fits.
 
 ## Configuration
 
+[File previews](docs/preview.md) open beside the completion menu. Alt+Z expands text files and Git diffs to the terminal width.
+
 Settings live in `~/.config/lig/config.toml`. `lig config` prints every option with its
 default; the common ones:
 

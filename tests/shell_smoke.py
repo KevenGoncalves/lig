@@ -353,7 +353,9 @@ class ShellSmoke(unittest.TestCase):
             term.send(b'\r')
             self.assertEqual(term.buffer(), 'git cherry-pick')
             term.send(b'\x03')
-            self.assertIn(b'REGRESSION_OK', term.send(b'echo REGRESSION_OK\r'))
+            start = len(term.output)
+            term.send(b'echo REGRESSION_""OK\r')
+            term.wait_text('REGRESSION_OK', start)
         finally:
             self.assertEqual(term.close(17), 17)
 

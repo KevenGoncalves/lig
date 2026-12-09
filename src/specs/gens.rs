@@ -103,8 +103,10 @@ pub enum Changes {
     Unstaged,
     /// In the index (`git restore --staged`, `git reset`).
     Staged,
-    /// Modified tracked files (`git restore`, `git diff`, `git checkout --`).
+    /// Modified tracked files (`git restore`, `git checkout --`).
     Modified,
+    /// Paths shown by `git diff`, switching to the index with --cached or --staged.
+    Diff,
 }
 
 /// Files from `git status`, as paths relative to the shell's directory.
@@ -113,8 +115,14 @@ pub fn git_changed(which: Changes) -> Generator {
         Changes::Unstaged => "git:unstaged",
         Changes::Staged => "git:staged",
         Changes::Modified => "git:modified",
+        Changes::Diff => "git:diff-paths",
     };
     gen_fn(id, move |cx| {
+        let staged_diff = matches!(which, Changes::Diff)
+            && cx.tokens[..cx.tokens.len().saturating_sub(1)]
+                .iter()
+                .take_while(|token| token.as_str() != "--")
+                .any(|token| matches!(token.as_str(), "--cached" | "--staged"));
         let prefix = cx.run(&["git", "rev-parse", "--show-prefix"]).unwrap_or_default();
         let prefix = prefix.trim();
         let Some(out) =
@@ -131,7 +139,8 @@ pub fn git_changed(which: Changes) -> Generator {
             let keep = match which {
                 Changes::Unstaged => y != b' ' || x == b'?',
                 Changes::Staged => x != b' ' && x != b'?',
-                Changes::Modified => y != b' ' && x != b'?',
+                Changes::Diff if staged_diff => x != b' ' && x != b'?',
+                Changes::Modified | Changes::Diff => y != b' ' && x != b'?',
             };
             if !keep {
                 continue;
@@ -1121,6 +1130,7 @@ pub const BUILTIN_IDS: &[(&str, &str)] = &[
     ("git:add", "modified and untracked files"),
     ("git:staged", "staged files"),
     ("git:modified", "modified tracked files"),
+    ("git:diff-paths", "tracked files changed in the worktree or index, as requested by git diff"),
     ("docker:containers", "all containers"),
     ("docker:running", "running containers"),
     ("docker:images", "local images"),
@@ -1212,6 +1222,7 @@ pub fn builtin(id: &str) -> Option<Generator> {
         "git:unstaged" => git_changed(Changes::Unstaged),
         "git:staged" => git_changed(Changes::Staged),
         "git:modified" => git_changed(Changes::Modified),
+        "git:diff-paths" => git_changed(Changes::Diff),
         "docker:containers" => docker_containers(true),
         "docker:running" => docker_containers(false),
         "docker:images" => docker_images(),
