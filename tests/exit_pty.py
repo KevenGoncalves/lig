@@ -28,6 +28,8 @@ class Exit(unittest.TestCase):
         rc = '.zshrc' if shell == 'zsh' else '.bashrc'
         with open(f'{home}/{rc}', 'w') as f:
             f.write("PS1='ex> '\nPROMPT='ex> '\n")
+        # Ubuntu's /etc/zsh/zshrc runs compinit, which may stop to ask about the directories.
+        Path(home, '.zshenv').write_text('skip_global_compinit=1\n')
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             os.chdir(home)
