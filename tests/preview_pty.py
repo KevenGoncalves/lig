@@ -486,6 +486,8 @@ animation = "reveal"
         term.wait_text('AUTO_PREVIEW_A', before)
         self.assertIn(b'T sample-a.txt', term.plain(before))
 
+        # Drain the remaining reveal frames before marking the close boundary.
+        term.read(0.6)
         before = len(term.output)
         term.send(b'\x1bp')
         time.sleep(0.45)
