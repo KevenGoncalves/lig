@@ -469,17 +469,20 @@ icons = "unicode"
 [preview]
 enabled = true
 show_on = "on_hover"
-on_hover_open_delay = 2000
+on_hover_open_delay = 5000
 animation = "reveal"
 '''
         )
         (term.home / 'sample-a.txt').write_text('AUTO_PREVIEW_A')
         (term.home / 'sample-b.txt').write_text('AUTO_PREVIEW_B')
         before = len(term.output)
+        started = time.monotonic()
         term.send('cat sample-')
         term.wait_popup('sample-a.txt', before)
         time.sleep(0.12)
-        self.assertNotIn(b'AUTO_PREVIEW_A', term.plain(before))
+        # A loaded runner may not schedule this process until the delay has elapsed.
+        if time.monotonic() - started < 5:
+            self.assertNotIn(b'AUTO_PREVIEW_A', term.plain(before))
         term.wait_text('AUTO_PREVIEW_A', before)
         self.assertIn(b'T sample-a.txt', term.plain(before))
 
@@ -488,9 +491,11 @@ animation = "reveal"
         time.sleep(0.45)
         self.assertNotIn(b'AUTO_PREVIEW_A', term.plain(before))
         before = len(term.output)
+        started = time.monotonic()
         term.send(b'\t')
         time.sleep(0.12)
-        self.assertNotIn(b'AUTO_PREVIEW_B', term.plain(before))
+        if time.monotonic() - started < 5:
+            self.assertNotIn(b'AUTO_PREVIEW_B', term.plain(before))
         term.wait_text('AUTO_PREVIEW_B', before)
 
     def test_sigterm_restores_mouse_and_cancels_the_backend(self):

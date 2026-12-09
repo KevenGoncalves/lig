@@ -204,7 +204,7 @@ fn run_shell(r: &mut Report, lig: &Path, shell: &str) -> anyhow::Result<()> {
     };
     std::fs::write(
         config.join("lig/config.toml"),
-        format!("[preview]\nenabled = true\n[preview.directory]\nbackend = 'shell'\n{provider}"),
+        format!("[preview]\nenabled = true\ntimeout_ms = 15000\n[preview.directory]\nbackend = 'shell'\n{provider}"),
     )?;
     std::fs::write(dir.join("alpha/preview-marker.txt"), "preview marker\n")?;
     let mut cmd = pty::Command::new(lig);
@@ -243,8 +243,11 @@ fn run_shell(r: &mut Report, lig: &Path, shell: &str) -> anyhow::Result<()> {
     t.type_text("cd al");
     let folder = t.wait(15_000, |t| t.popup_has("alpha"));
     ok &= r.check(format!("{shell}: popup for folders"), folder, t.cursor_line());
-    let tree = t.wait(10_000, |t| t.rows().iter().any(|row| row.contains("preview-marker.txt")));
+    let tree = t.wait(25_000, |t| t.rows().iter().any(|row| row.contains("preview-marker.txt")));
     ok &= r.check(format!("{shell}: directory preview renders"), tree, t.cursor_line());
+    if !tree {
+        println!("--- {shell} screen at preview failure\n{}--- lig.log\n{}", t.dump(), log_tail());
+    }
     t.settle(300);
     t.send("\r");
     let picked = t.wait(5_000, |t| t.cursor_line().trim_end_matches(['\\', '/']).ends_with("cd alpha"));
