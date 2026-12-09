@@ -74,7 +74,10 @@ impl Term {
         self.query_tail = joined[joined.len() - joined.len().min(QUERY.len() - 1)..].to_vec();
         for _ in 0..n {
             let (row, col) = self.parser.screen().cursor_position();
-            let _ = write!(self.w, "\x1b[{};{}R", row + 1, col + 1);
+            // ConPTY may process each pipe write separately; send the entire CPR
+            // together so a split escape sequence is not turned into typed text.
+            let reply = format!("\x1b[{};{}R", row + 1, col + 1);
+            let _ = self.w.write_all(reply.as_bytes());
         }
         if n > 0 {
             let _ = self.w.flush();
@@ -192,9 +195,22 @@ fn log_tail() -> String {
 
 fn run_shell(r: &mut Report, lig: &Path, shell: &str) -> anyhow::Result<()> {
     let dir = scratch(shell);
+    let config = dir.join("config");
+    std::fs::create_dir_all(config.join("lig"))?;
+    let provider = if cfg!(windows) {
+        "interpreter = 'powershell.exe'\nscript = 'Get-ChildItem -LiteralPath $env:LIG_PREVIEW_FILE | Select-Object -ExpandProperty Name'\n"
+    } else {
+        "interpreter = 'sh'\nscript = 'ls -1 -- \"$LIG_PREVIEW_FILE\"'\n"
+    };
+    std::fs::write(
+        config.join("lig/config.toml"),
+        format!("[preview]\nenabled = true\ntimeout_ms = 15000\n[preview.directory]\nbackend = 'shell'\n{provider}"),
+    )?;
+    std::fs::write(dir.join("alpha/preview-marker.txt"), "preview marker\n")?;
     let mut cmd = pty::Command::new(lig);
     cmd.arg("shell").arg("--shell").arg(shell).env("LIG_LOG", "1");
     cmd.cwd = Some(dir.clone());
+    cmd.env("XDG_CONFIG_HOME", &config);
     if cfg!(unix) {
         // bash with lig's hooks and nothing of the user's.
         let rc =
@@ -227,10 +243,17 @@ fn run_shell(r: &mut Report, lig: &Path, shell: &str) -> anyhow::Result<()> {
     t.type_text("cd al");
     let folder = t.wait(15_000, |t| t.popup_has("alpha"));
     ok &= r.check(format!("{shell}: popup for folders"), folder, t.cursor_line());
+    let tree = t.wait(25_000, |t| t.rows().iter().any(|row| row.contains("preview-marker.txt")));
+    ok &= r.check(format!("{shell}: directory preview renders"), tree, t.cursor_line());
+    if !tree {
+        println!("--- {shell} screen at preview failure\n{}--- lig.log\n{}", t.dump(), log_tail());
+    }
     t.settle(300);
     t.send("\r");
     let picked = t.wait(5_000, |t| t.cursor_line().trim_end_matches(['\\', '/']).ends_with("cd alpha"));
     ok &= r.check(format!("{shell}: Enter picks the folder"), picked, t.cursor_line());
+    let erased = t.wait(5_000, |t| !t.rows().iter().any(|row| row.contains("preview-marker.txt")));
+    ok &= r.check(format!("{shell}: accepting clears the preview"), erased, t.cursor_line());
     t.settle(300);
     // The folder's popup offers ↵ Enter first: it runs the line.
     t.send("\r");

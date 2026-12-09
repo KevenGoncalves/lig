@@ -15,6 +15,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -29,6 +32,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           python3 tests/shell_smoke.py
+          python3 tests/preview_pty.py
           python3 tests/fish_pty.py
           python3 tests/nu_tmux.py
           python3 tests/interrupt_tmux.py
@@ -45,6 +49,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           python3 tests/shell_smoke.py
+          python3 tests/preview_pty.py
           python3 tests/interrupt_tmux.py
           python3 tests/winsize_pty.py
           python3 tests/images_pty.py
