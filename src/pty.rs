@@ -85,8 +85,24 @@ mod imp {
             let _ = self.master.resize(size(rows, cols, pixels));
         }
 
-        /// The output reaches end of file when the shell exits: nothing to watch.
-        pub fn on_exit(&self, _f: impl FnOnce() + Send + 'static) {}
+        /// The output reaches end of file only once every process holding the terminal closes it,
+        /// and a program left running in the background may never do so (#83): watch the shell.
+        /// It stays unreaped until `wait`. `f` runs a moment later, so the shell's last output,
+        /// still on its way, is drawn first.
+        pub fn on_exit(&self, f: impl FnOnce() + Send + 'static) {
+            let Some(pid) = self.pid() else { return };
+            std::thread::spawn(move || {
+                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                let flags = libc::WEXITED | libc::WNOWAIT;
+                while unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) } != 0 {
+                    if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                        return;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                f();
+            });
+        }
 
         pub fn wait(&mut self) -> i32 {
             self.child.wait().map(|st| st.exit_code() as i32).unwrap_or(0)
