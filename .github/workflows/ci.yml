@@ -13,6 +13,8 @@ jobs:
       matrix:
         os: [ubuntu-22.04, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
+    # A run takes minutes; a hang shouldn't hold a release up for GitHub's 6 hours.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -22,11 +24,13 @@ jobs:
       - run: cargo test --locked
       - run: python3 tests/install.py
       - run: cargo build --release --locked
+      # Homebrew has no bottles for Intel Macs any more: it would build fish's LLVM and Rust
+      # from source for hours. macos-15 runs these tests; Intel keeps the build and unit tests.
       - name: Install macOS test shells
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.os != 'macos-15-intel'
         run: brew install fish bash tmux nushell
       - name: macOS shell and mirror regressions
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && matrix.os != 'macos-15-intel'
         run: |
           python3 tests/shell_smoke.py
           python3 tests/fish_pty.py
