@@ -78,6 +78,7 @@ name = "lig-windows-e2e"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "libc",
  "portable-pty",
  "vt100",
  "windows-sys",
