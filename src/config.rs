@@ -281,12 +281,12 @@ pub struct Behavior {
     pub program_resume: bool,
 }
 
-/// Checking for a new release of lig, when a terminal opens.
+/// Checking for a new release of lig, when a terminal opens: only when asked for.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Update {
-    /// `"prompt"`: ask whether to install a new release (`[Y/n]`); `"reminder"`: only say
-    /// that one is out; `"off"`: don't check.
+    /// `"off"`: don't check; `"prompt"`: ask whether to install a new release (`[Y/n]`);
+    /// `"reminder"`: only say that one is out.
     pub mode: String,
     /// Days between checks; after a no, the next check asks again.
     pub days: u64,
@@ -294,7 +294,7 @@ pub struct Update {
 
 impl Default for Update {
     fn default() -> Self {
-        Update { mode: "prompt".into(), days: 7 }
+        Update { mode: "off".into(), days: 7 }
     }
 }
 
@@ -427,12 +427,12 @@ mod parse_tests {
     }
 
     #[test]
-    fn update_prompts_weekly_by_default() {
+    fn update_is_off_by_default_and_weekly_once_on() {
         let u = Config::default().update;
-        assert_eq!((u.mode.as_str(), u.days), ("prompt", 7));
-        assert!(toml::to_string_pretty(&Config::default()).unwrap().contains("[update]"));
-        let u = Config::parse("[update]\nmode = 'off'\n").unwrap().update;
         assert_eq!((u.mode.as_str(), u.days), ("off", 7));
+        assert!(toml::to_string_pretty(&Config::default()).unwrap().contains("[update]"));
+        let u = Config::parse("[update]\nmode = 'prompt'\n").unwrap().update;
+        assert_eq!((u.mode.as_str(), u.days), ("prompt", 7));
     }
 
     #[test]

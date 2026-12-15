@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""The update check (src/autoupdate.rs): `lig shell` looks up the latest release in the
-background, and the next terminal asks `Update now? [Y/n]` before its shell starts. GitHub is
-a fake `curl` here, and the release one this test builds, so nothing goes over the network.
+"""The update check (src/autoupdate.rs), once `[update] mode` turns it on: `lig shell` looks up
+the latest release in the background, and the next terminal asks `Update now? [Y/n]` before its
+shell starts. GitHub is a fake `curl` here, and the release one this test builds, so nothing
+goes over the network.
 Run after cargo build --release: python3 tests/update_pty.py."""
 import hashlib
 import json
@@ -65,6 +66,8 @@ echo "curl: unexpected $last" >&2; exit 1
                     'XDG_RUNTIME_DIR': str(self.dir / 'runtime'), 'XDG_STATE_HOME': str(self.dir / 'state'),
                     'XDG_CONFIG_HOME': str(self.dir / 'config')}
         self.pid = None
+        # Off unless asked for: these tests ask, but for the ones about the settings.
+        self.config('[update]\nmode = "prompt"\n')
 
     def make_release(self, corrupt=False):
         """lig-9.9.9-<target>.tar.gz: a "new lig" that says it started, with which arguments."""
@@ -276,6 +279,16 @@ sleep 5
                       self.output)
         self.assertNotIn(PROMPT, self.output)
 
+    def test_by_default_it_neither_checks_nor_asks(self):
+        (self.dir / 'config' / 'lig' / 'config.toml').unlink()
+        self.found(NEW, checked=1)
+        self.start()
+        self.assertTrue(self.read_until(b'up> '), self.output)
+        self.assertNotIn(PROMPT, self.output)
+        time.sleep(1)
+        self.assertEqual(self.api_calls(), 0)
+        self.assertEqual(self.read_state()['available'], NEW)
+
     def test_off_neither_checks_nor_asks(self):
         self.config('[update]\nmode = "off"\n')
         self.found(NEW, checked=1)
@@ -287,7 +300,7 @@ sleep 5
         self.assertEqual(self.read_state()['available'], NEW)
 
     def test_days_sets_how_often(self):
-        self.config('[update]\ndays = 30\n')
+        self.config('[update]\nmode = "prompt"\ndays = 30\n')
         self.found(None, checked=int(time.time()) - 8 * 24 * 3600)
         self.start()
         self.assertTrue(self.read_until(b'up> '), self.output)

@@ -302,8 +302,8 @@ completers = []            # for commands with no spec: ["shell", "argc"], see b
 disabled_commands = []     # never show the popup for these
 
 [update]
-mode = "prompt"            # ask [Y/n] when a new release is out; "reminder", "off"
-days = 7                   # days between checks
+mode = "off"               # "prompt": ask [Y/n] when a new release is out; "reminder": only say so
+days = 7                   # days between checks, once on
 
 [colors]                   # change any of the theme's: "#rrggbb", a 256-color number, "default"
 selected_bg = "#45475a"
@@ -421,11 +421,12 @@ its own: with `alias ls=eza`, an `ls.toml` makes `ls` complete from it and `eza`
 
 - **Update**: `lig update` installs the latest release (`--check` only looks). A Lig from a
   package manager updates there, and `lig update` tells you how. Open tabs keep their version.
-- **Automatic check**: once a week, Lig looks for a new release in the background; the next
-  terminal you open asks `Update now? [Y/n]` before its shell starts (Enter or `y` installs
-  it, and that terminal goes on with the new version). After a no, it asks again at the next
-  check. A Lig from a package manager only tells you, as does `mode = "reminder"` in
-  `[update]`; `mode = "off"` stops checking, `days` sets how often. Not for Nix.
+- **Automatic check**: off unless you turn it on, with `mode = "prompt"` in `[update]`. Then,
+  once a week, Lig looks for a new release in the background; the next terminal you open asks
+  `Update now? [Y/n]` before its shell starts (Enter or `y` installs it, and that terminal
+  goes on with the new version). After a no, it asks again at the next check. A Lig from a
+  package manager only tells you, as does `mode = "reminder"`; `days` sets how often. Not
+  for Nix.
   In nu, run `lig install nu` again afterwards (by hand: write the two files again), as its
   integration is a copy.
 - **Skip it once**: `LIG_DISABLE=1 zsh`.
