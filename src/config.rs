@@ -38,6 +38,7 @@ pub struct Config {
     pub colors: Colors,
     pub keys: Keys,
     pub behavior: Behavior,
+    pub update: Update,
     /// Icon overrides by name: a kind or icon name (`folder`, `git-branch`;
     /// `lig icons` lists them), `"*.rs"` for files by extension, or a file name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -280,6 +281,23 @@ pub struct Behavior {
     pub program_resume: bool,
 }
 
+/// Checking for a new release of lig, when a terminal opens.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Update {
+    /// `"prompt"`: ask whether to install a new release (`[Y/n]`); `"reminder"`: only say
+    /// that one is out; `"off"`: don't check.
+    pub mode: String,
+    /// Days between checks; after a no, the next check asks again.
+    pub days: u64,
+}
+
+impl Default for Update {
+    fn default() -> Self {
+        Update { mode: "prompt".into(), days: 7 }
+    }
+}
+
 impl Default for Ui {
     fn default() -> Self {
         Ui {
@@ -406,6 +424,15 @@ mod parse_tests {
         assert!(!Config::default().behavior.toggle_only);
         assert!(toml::to_string_pretty(&Config::default()).unwrap().contains("toggle_only = false"));
         assert!(Config::parse("[behavior]\ntoggle_only = true\n").unwrap().behavior.toggle_only);
+    }
+
+    #[test]
+    fn update_prompts_weekly_by_default() {
+        let u = Config::default().update;
+        assert_eq!((u.mode.as_str(), u.days), ("prompt", 7));
+        assert!(toml::to_string_pretty(&Config::default()).unwrap().contains("[update]"));
+        let u = Config::parse("[update]\nmode = 'off'\n").unwrap().update;
+        assert_eq!((u.mode.as_str(), u.days), ("off", 7));
     }
 
     #[test]
