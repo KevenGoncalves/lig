@@ -252,7 +252,12 @@ pub struct Behavior {
     pub history: bool,
     /// Keep only the commands that ran without error (exit status 0) in `history`.
     pub history_success_only: bool,
-    /// Kill generator commands after this many milliseconds.
+    /// Mark the files and folders `git add` offers with what is left to stage: `A`, `M` or
+    /// `D`, circled once everything in them is staged (`[icons]` `git-added`, `git-modified`
+    /// and `git-deleted` change the circled glyph and the color).
+    pub git_status_badges: bool,
+    /// Kill generator commands after this many milliseconds. zsh's own completion
+    /// (`completers = ["shell"]`) answers nothing past it too.
     pub generator_timeout_ms: u64,
     /// Cache generator results for this long when the spec doesn't say.
     pub generator_cache_ms: u64,
@@ -262,7 +267,9 @@ pub struct Behavior {
     /// `"shell"` (what the shell's own Tab offers, in zsh, bash and fish) and `"argc"`
     /// ([argc-completions](https://github.com/sigoden/argc-completions), once set up).
     pub completers: Vec<String>,
-    /// Build specs for other commands from their `--help` output / man page.
+    /// Build specs for other commands from their `--help` output / man page. Only programs
+    /// found in an absolute folder on `PATH` are run for it: one found through a relative
+    /// folder (`.`) is the current folder's, which may be anything.
     pub help_parsing: bool,
     /// Kill `--help` / `man` after this many milliseconds.
     pub help_timeout_ms: u64,
@@ -364,6 +371,7 @@ impl Default for Behavior {
             online: true,
             history: true,
             history_success_only: false,
+            git_status_badges: true,
             generator_timeout_ms: 5000,
             generator_cache_ms: 5000,
             disabled_commands: vec![],
@@ -432,6 +440,13 @@ mod parse_tests {
         assert!(!Config::default().behavior.wrap_around);
         assert!(toml::to_string_pretty(&Config::default()).unwrap().contains("wrap_around = false"));
         assert!(Config::parse("[behavior]\nwrap_around = true\n").unwrap().behavior.wrap_around);
+    }
+
+    #[test]
+    fn git_status_badges_are_on_by_default() {
+        assert!(Config::default().behavior.git_status_badges);
+        assert!(toml::to_string_pretty(&Config::default()).unwrap().contains("git_status_badges = true"));
+        assert!(!Config::parse("[behavior]\ngit_status_badges = false\n").unwrap().behavior.git_status_badges);
     }
 }
 

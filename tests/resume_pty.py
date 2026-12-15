@@ -82,7 +82,10 @@ class Resume(unittest.TestCase):
         (self.home / 'config/lig').mkdir(parents=True)
         (self.home / 'config/lig/config.toml').write_text(f'[behavior]\nprogram_resume = {str(enabled).lower()}\n')
         (self.home / 'helper.py').write_text(HELPER)
-        env = {'HOME': str(self.home), 'PATH': str(BIN.parent) + os.pathsep + os.environ['PATH'],
+        # `lig` on PATH is the lig under test, whatever its file is called.
+        (self.home / 'bin').mkdir()
+        (self.home / 'bin/lig').symlink_to(BIN)
+        env = {'HOME': str(self.home), 'PATH': str(self.home / 'bin') + os.pathsep + os.environ['PATH'],
                'TERM': 'xterm-256color', 'SHELL': SHELLS[shell], 'XDG_RUNTIME_DIR': str(self.home / 'runtime'),
                'XDG_CONFIG_HOME': str(self.home / 'config'), 'XDG_DATA_HOME': str(self.home / 'data'),
                'XDG_STATE_HOME': str(self.home / 'state'), 'ZDOTDIR': str(self.home), 'OSC7577_TOKEN': TOKEN,
@@ -130,6 +133,11 @@ class Resume(unittest.TestCase):
         # Past the startup: what the shell's first prompt brings.
         self.read_until(lambda: False, timeout=.5)
 
+    def shown_as(self):
+        """lig's argv as `ps` shows it, once the mirror (if any) has had its once-a-second turn."""
+        self.read_until(lambda: False, timeout=1.5)
+        return subprocess.run(['ps', '-o', 'args=', '-p', str(self.pid)], capture_output=True, text=True).stdout.split()
+
     def check_relay(self, shell):
         self.start(shell)
         self.prompt()
@@ -145,12 +153,17 @@ class Resume(unittest.TestCase):
         self.assertEqual(first['pid'], str(self.pid))
         # Paths as the system reports them (macOS: /private/var for /var).
         real = os.path.realpath
-        self.assertEqual([real(argv[0]), *argv[1:3], real(argv[3]), *argv[4:]],
-                         [real(BIN), 'shell', '--shell', real(SHELLS[shell]), '--', 'nvim', '-S', '/x y'])
+        # `lig`, as PATH finds this lig: a trust rule for it outlives upgrades.
+        self.assertEqual([*argv[0:3], real(argv[3]), *argv[4:]],
+                         ['lig', 'shell', '--shell', real(SHELLS[shell]), '--', 'nvim', '-S', '/x y'])
         self.assertEqual(real(base64.b64decode(first['cwd']).decode()), real(self.home))
         self.assertLessEqual(abs(int(first['time']) - time.time()), 60)
         # The program ended: at the prompt, lig drops the record.
         self.assertEqual((second['pid'], second.get('clear')), (str(self.pid), '1'))
+        # Still `lig shell`, as the record says: Rex checks that before it resumes one (#70).
+        shown = self.shown_as()
+        self.assertIn('--shell', shown)
+        self.assertEqual(shown[shown.index('--shell') - 1], 'shell', shown)
 
     def test_zsh_reports_go_on_to_the_terminal_as_ligs(self):
         self.check_relay('zsh')
@@ -167,6 +180,8 @@ class Resume(unittest.TestCase):
         os.write(self.fd, f'{sys.executable} helper.py report; echo do""ne\r'.encode())
         self.assertTrue(self.read_until(lambda: b'done\r\n' in self.output), self.output)
         self.assertEqual((self.home / 'seen-token').read_text(), TOKEN)
+        # The mirror is on: lig shows itself as the shell.
+        self.assertNotIn('--shell', self.shown_as())
         [(fields, argv)] = reports(self.output)
         self.assertNotEqual(fields['pid'], str(self.pid))
         self.assertEqual(argv, ['nvim', '-S', '/x y'])

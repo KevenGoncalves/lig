@@ -85,8 +85,24 @@ mod imp {
             let _ = self.master.resize(size(rows, cols, pixels));
         }
 
-        /// The output reaches end of file when the shell exits: nothing to watch.
-        pub fn on_exit(&self, _f: impl FnOnce() + Send + 'static) {}
+        /// The output reaches end of file only once every process holding the terminal closes it,
+        /// and a program left running in the background may never do so (#83): watch the shell.
+        /// It stays unreaped until `wait`. `f` runs a moment later, so the shell's last output,
+        /// still on its way, is drawn first.
+        pub fn on_exit(&self, f: impl FnOnce() + Send + 'static) {
+            let Some(pid) = self.pid() else { return };
+            std::thread::spawn(move || {
+                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                let flags = libc::WEXITED | libc::WNOWAIT;
+                while unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) } != 0 {
+                    if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                        return;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                f();
+            });
+        }
 
         pub fn wait(&mut self) -> i32 {
             self.child.wait().map(|st| st.exit_code() as i32).unwrap_or(0)
@@ -116,10 +132,16 @@ mod imp {
     /// Windows' own. Windows' own console host redraws what programs write and drops what it
     /// doesn't know, such as the kitty graphics protocol's images (#71); the newer one passes
     /// them on.
+    type CreateFn = unsafe extern "system" fn(COORD, HANDLE, HANDLE, u32, *mut HPCON) -> HRESULT;
+    type ResizeFn = unsafe extern "system" fn(HPCON, COORD) -> HRESULT;
+    type CloseFn = unsafe extern "system" fn(HPCON);
+    /// What `GetProcAddress` returns, before it's cast to the function it is.
+    type ProcFn = unsafe extern "system" fn() -> isize;
+
     struct ConPty {
-        create: unsafe extern "system" fn(COORD, HANDLE, HANDLE, u32, *mut HPCON) -> HRESULT,
-        resize: unsafe extern "system" fn(HPCON, COORD) -> HRESULT,
-        close: unsafe extern "system" fn(HPCON),
+        create: CreateFn,
+        resize: ResizeFn,
+        close: CloseFn,
         bundled: bool,
     }
 
@@ -151,9 +173,9 @@ mod imp {
             let resize = GetProcAddress(module, c"ConptyResizePseudoConsole".as_ptr().cast())?;
             let close = GetProcAddress(module, c"ConptyClosePseudoConsole".as_ptr().cast())?;
             Some(ConPty {
-                create: std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(create),
-                resize: std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(resize),
-                close: std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(close),
+                create: std::mem::transmute::<ProcFn, CreateFn>(create),
+                resize: std::mem::transmute::<ProcFn, ResizeFn>(resize),
+                close: std::mem::transmute::<ProcFn, CloseFn>(close),
                 bundled: true,
             })
         }

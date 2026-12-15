@@ -39,12 +39,8 @@ pub fn specs(nu: &Path) -> Option<ShellSpecs> {
                 crate::log(&format!("nu specs: exit {}: {}", out.status, out.stderr.trim()));
                 return None;
             };
-            // Written whole, then renamed: another session never reads half of it.
-            let tmp = cache.with_extension(format!("{}.tmp", std::process::id()));
             let _ = std::fs::create_dir_all(crate::help::cache_dir());
-            if std::fs::write(&tmp, &out.stdout).is_ok() {
-                let _ = std::fs::rename(&tmp, &cache);
-            }
+            let _ = crate::write_whole(&cache, &out.stdout);
             flat
         }
     };

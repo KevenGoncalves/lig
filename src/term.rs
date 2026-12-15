@@ -217,7 +217,8 @@ mod imp {
     pub fn write(mut bytes: &[u8]) -> std::io::Result<()> {
         while !bytes.is_empty() {
             let mut n = 0u32;
-            let chunk = bytes.len().min(1 << 20) as u32;
+            // Not inside an escape string: the console would end it early (see seqjoin.rs).
+            let chunk = crate::seqjoin::cut(bytes, 1 << 20) as u32;
             if unsafe { WriteFile(stdout(), bytes.as_ptr(), chunk, &mut n, std::ptr::null_mut()) } == 0 {
                 return Err(std::io::Error::last_os_error());
             }

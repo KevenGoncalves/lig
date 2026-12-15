@@ -83,7 +83,12 @@ fn merge_arg(base: &crate::spec::Arg, extra: &crate::spec::Arg) -> crate::spec::
         out.template = extra.template.clone();
     }
     for g in &extra.generators {
-        if !out.generators.iter().any(|b| b.id == g.id) {
+        // The two worktree status IDs name the same generator.
+        if !out
+            .generators
+            .iter()
+            .any(|b| b.id == g.id || (gens::is_git_worktree(&b.id) && gens::is_git_worktree(&g.id)))
+        {
             out.generators.push(g.clone());
         }
     }
@@ -108,6 +113,18 @@ mod tests {
         assert_eq!(super::merge(&cd, &fig_cd).args[0].template, [crate::spec::Template::Folders]);
         assert_eq!(install.meta.description.as_deref(), Some("Install packages"));
         assert!(m.find_subcommand("freeze").is_some());
+    }
+
+    #[test]
+    fn merge_keeps_one_git_worktree_generator() {
+        use crate::spec::{arg, cmd};
+
+        let spec = |id| cmd("git", "").arg(arg("pathspec").generator(super::gens::builtin(id).unwrap()));
+        for (base, extra) in [("git:add", "git:unstaged"), ("git:unstaged", "git:add")] {
+            let merged = super::merge(&spec(base), &spec(extra));
+            assert_eq!(merged.args[0].generators.len(), 1);
+            assert_eq!(merged.args[0].generators[0].id, base);
+        }
     }
 
     /// What `lig specs new` writes for a built-in spec reads back unchanged, without problems.

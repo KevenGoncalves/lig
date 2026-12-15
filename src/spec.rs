@@ -144,6 +144,33 @@ pub struct Meta {
 pub struct SuggestionDef {
     pub meta: Meta,
     pub kind: Option<Kind>,
+    pub git_status: Option<GitStatus>,
+    /// A rename's original path contributes to its old folder without appearing as a file.
+    pub git_folder_only: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitChange {
+    Added,
+    Modified,
+    Deleted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GitStatus {
+    pub change: GitChange,
+    pub staged: bool,
+}
+
+impl GitStatus {
+    pub const fn new(change: GitChange, staged: bool) -> Self {
+        Self { change, staged }
+    }
+
+    pub fn combine(self, other: Self) -> Self {
+        let change = if self.change == other.change { self.change } else { GitChange::Modified };
+        Self::new(change, self.staged && other.staged)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -238,6 +265,14 @@ impl GenCtx<'_> {
         let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
         let out = exec::run(Cmd::Argv(&argv), self.cwd, self.env, self.timeout, self.remote);
         (out.status == 0).then_some(out.stdout)
+    }
+
+    /// Like [`Self::lines`], for the first `n` lines only: the command is ended then.
+    pub fn first_lines(&self, argv: &[&str], n: usize) -> Vec<String> {
+        let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+        let out = exec::run_head(Cmd::Argv(&argv), self.cwd, self.env, self.timeout, self.remote, n);
+        let lines = if out.status == 0 { out.stdout } else { String::new() };
+        lines.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
     }
 
     /// Run a command; its non-empty output lines, trimmed.
@@ -516,7 +551,7 @@ pub fn arg(name: &str) -> Arg {
 }
 
 pub fn sug(name: impl Into<String>) -> SuggestionDef {
-    SuggestionDef { meta: Meta { names: vec![name.into()], ..Default::default() }, kind: None }
+    SuggestionDef { meta: Meta { names: vec![name.into()], ..Default::default() }, ..Default::default() }
 }
 
 pub fn gen_fn(id: &str, f: impl Fn(&GenCtx) -> Vec<SuggestionDef> + Send + Sync + 'static) -> Generator {
@@ -978,8 +1013,11 @@ fn suggestion(v: &Value) -> Option<SuggestionDef> {
         Value::String(s) => Some(sug(s.clone())),
         Value::Object(_) => {
             let meta = meta(v);
-            (!meta.names.is_empty())
-                .then(|| SuggestionDef { meta, kind: v.get("type").and_then(Value::as_str).and_then(kind_from_str) })
+            (!meta.names.is_empty()).then(|| SuggestionDef {
+                meta,
+                kind: v.get("type").and_then(Value::as_str).and_then(kind_from_str),
+                ..Default::default()
+            })
         }
         _ => None,
     }
@@ -1285,8 +1323,8 @@ fn check_generator(v: &Value, path: &str, out: &mut Vec<String>) {
     }
 }
 
-/// FNV-1a: stable ids for generators from files.
-fn fnv(s: &str) -> u64 {
+/// FNV-1a: stable ids for generators from files, and names for cached `--help` texts.
+pub(crate) fn fnv(s: &str) -> u64 {
     s.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
 

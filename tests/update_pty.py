@@ -22,13 +22,14 @@ NEW = '9.9.9'
 TARGETS = {('Linux', 'x86_64'): 'x86_64-unknown-linux-musl', ('Linux', 'aarch64'): 'aarch64-unknown-linux-musl',
            ('Darwin', 'arm64'): 'aarch64-apple-darwin', ('Darwin', 'x86_64'): 'x86_64-apple-darwin'}
 TARGET = TARGETS.get((platform.system(), platform.machine()))
-REAL_CURL = shutil.which('curl')
+# Where the fake release's files are "hosted": lig's curl fetches over https only.
+ASSETS = 'github.invalid/download'
 CURRENT = next(line.split('"')[1] for line in (Path(BIN).parents[2] / 'Cargo.toml').read_text().splitlines()
                if line.startswith('version = '))
 PROMPT = b'Update now? [Y/n] '
 
 
-@unittest.skipUnless(TARGET and REAL_CURL and shutil.which('bash'), 'a release platform, curl and bash are required')
+@unittest.skipUnless(TARGET and shutil.which('bash'), 'a release platform and bash are required')
 class UpdatePty(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix='lig-update-'))
@@ -52,8 +53,12 @@ case $last in
 https://api.github.com/*)
   [ -e '{self.dir}/offline' ] && {{ echo "curl: (6) Could not resolve host" >&2; exit 6; }}
   exec cat '{self.dir}/release.json' ;;
+https://{ASSETS}/*)
+  file='{self.dir}'/${{last##*/}}
+  while [ $# -gt 1 ]; do [ "$1" = -o ] && exec cp "$file" "$2"; shift; done
+  exec cat "$file" ;;
 esac
-exec '{REAL_CURL}' "$@"
+echo "curl: unexpected $last" >&2; exit 1
 ''')
         (fake / 'curl').chmod(0o755)
         self.env = {'HOME': str(self.dir), 'PATH': f"{fake}:{os.environ['PATH']}", 'TERM': 'xterm-256color',
@@ -81,7 +86,7 @@ sleep 5
     def release(self, version):
         """What the fake GitHub API says the latest release is."""
         name = f'lig-{NEW}-{TARGET}.tar.gz'
-        assets = [{'name': f, 'browser_download_url': (self.dir / f).as_uri()} for f in [name, f'{name}.sha256']]
+        assets = [{'name': f, 'browser_download_url': f'https://{ASSETS}/{f}'} for f in [name, f'{name}.sha256']]
         (self.dir / 'release.json').write_text(json.dumps({'tag_name': f'v{version}', 'assets': assets}))
 
     def config(self, text):
@@ -110,8 +115,10 @@ sleep 5
                 os.kill(self.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            os.waitpid(self.pid, 0)
+            # Closed before the wait: on macOS a process exits only once what it wrote to its
+            # terminal is read, and nothing reads it any more.
             os.close(self.fd)
+            os.waitpid(self.pid, 0)
             self.pid = None
 
     def read_until(self, needle, timeout=15):

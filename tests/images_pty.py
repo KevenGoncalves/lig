@@ -44,7 +44,9 @@ class ImagesPty(unittest.TestCase):
         if self.pid == 0:
             os.chdir(directory)
             os.execve(shutil.which('bash'), ['bash', '-i'], env)
-        self.addCleanup(lambda: (os.kill(self.pid, signal.SIGKILL), os.waitpid(self.pid, 0)))
+        # Closed before the wait: on macOS a process exits only once what it wrote to its
+        # terminal is read, and nothing reads it any more.
+        self.addCleanup(lambda: (os.kill(self.pid, signal.SIGKILL), os.close(self.fd), os.waitpid(self.pid, 0)))
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack('HHHH', ROWS, COLS, 1200, 800))
         os.kill(self.pid, signal.SIGWINCH)
         self.answer = (1, 1)

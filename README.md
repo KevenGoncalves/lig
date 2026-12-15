@@ -297,6 +297,7 @@ hide_variable_values = []  # also mask these $VARS' values: ["GH_*", "*_URL"], "
 online = true              # search package registries as you type
 history = true             # keep the commands that ran, for Ctrl+R
 history_success_only = false  # keep only those that ran without error
+git_status_badges = true   # mark what `git add` offers with what's left to stage
 completers = []            # for commands with no spec: ["shell", "argc"], see below
 disabled_commands = []     # never show the popup for these
 
@@ -312,7 +313,13 @@ match_fg = "214"           # also bg, fg, selected_fg, description_fg, border_fg
 folder = "📁"              # a glyph,
 git-branch = { color = "208" }               # a color,
 "*.rs" = { glyph = "🦀", color = "#dea584" }  # or both; by extension or file name too
+git-added = { glyph = "+", color = "40" }    # Git status badges (git_status_badges)
 ```
+
+The files and folders `git add` offers show what's left to stage: `A` (added), `M` (modified)
+or `D` (deleted), and a circled letter once everything in them is staged (`git_status_badges =
+false` turns them off). `git-added`, `git-modified` and `git-deleted` in `[icons]` change the
+circled glyph (text or a Nerd Font glyph, not an emoji; `""` hides it) and the color of both.
 
 With `toggle_only = true`, Lig keeps the popup closed while you type. Press the key in
 `keys.toggle` (`Ctrl+Space` by default) to open it; while open, suggestions continue to update
@@ -366,6 +373,10 @@ For a command with no spec, Lig reads its `--help`. `completers` asks others fir
 fish's completions),
 and `"argc"` the [argc-completions](https://github.com/sigoden/argc-completions) scripts once
 they're set up in your shell.
+zsh is asked in a shell it forks, so a slow completer (one that lists a host's files over ssh)
+never holds up typing; meanwhile its answer for less of the same word stands in. One that takes
+longer than `generator_timeout_ms` (5 seconds by default), as one waiting for a password would,
+answers nothing.
 
 An alias completes as the command it runs (`gco` as `git checkout`), unless it has a spec of
 its own: with `alias ls=eza`, an `ls.toml` makes `ls` complete from it and `eza` from eza's.
@@ -385,7 +396,16 @@ its own: with `alias ls=eza`, an `ls.toml` makes `ls` complete from it and `eza`
   shows for each pane is the safety net.
 - **Rex**: with `program_resume = true` in `[behavior]`, a tab Rex restores brings back the
   program you had open there (Neovim and others that report themselves with OSC 7577) inside
-  Lig, in zsh, bash or fish, and quitting it leaves you at the shell, with the popup.
+  Lig, in zsh, bash or fish, and quitting it leaves you at the shell, with the popup. Lig then
+  shows itself as `lig shell` (no mirror), which Rex checks before it resumes the record; trust
+  it in Rex's `init.lua`:
+
+  ```lua
+  rex.set("resume.trust.lig", {
+    command = { "lig", "shell" },
+    flags = { ["--shell"] = { "keep", values = 1 }, ["--login"] = "keep" },
+  })
+  ```
 - **ssh**: `scp` and `rsync` complete paths on the host (`scp notes.txt pi:Doc` →
   `pi:Documents/`) when the login needs no password (a key, ssh-agent or a `ControlMaster`
   connection). `lig ssh admin@pi` logs in like `ssh` and brings the popup to the host's zsh,
@@ -479,6 +499,7 @@ Thanks to the contributors:
 - [@mjsteinbaugh](https://github.com/mjsteinbaugh)
 - [@nadelacruz-00](https://github.com/nadelacruz-00)
 - [@oldmanniko-dev](https://github.com/oldmanniko-dev)
+- [@radiosilence](https://github.com/radiosilence)
 - [@romainharlaut](https://github.com/romainharlaut)
 - [@rrittste](https://github.com/rrittste)
 - [@techwizrd](https://github.com/techwizrd)
@@ -486,6 +507,7 @@ Thanks to the contributors:
 - [@vishudhshah](https://github.com/vishudhshah)
 - [@WWW4R4E](https://github.com/WWW4R4E)
 - [@xnmp](https://github.com/xnmp)
+- [@ZhichaoHong](https://github.com/ZhichaoHong)
 
 The specs in `specs/fig/` come from [withfig/autocomplete](https://github.com/withfig/autocomplete),
 © Hercules Labs Inc. and contributors, MIT licensed (see [`specs/fig/LICENSE`](specs/fig/LICENSE)).

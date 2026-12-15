@@ -1,8 +1,9 @@
 //! Generators shared by the built-in specs.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::spec::{GenCtx, Generator, Icon, Kind, SuggestionDef, Trigger, gen_fn, sug};
+use crate::spec::{GenCtx, Generator, GitChange, GitStatus, Icon, Kind, SuggestionDef, Trigger, gen_fn, sug};
 
 // ---------------------------------------------------------------- git
 
@@ -98,7 +99,7 @@ pub fn git_stashes() -> Generator {
 /// Which changed files a git command is interested in.
 #[derive(Clone, Copy)]
 pub enum Changes {
-    /// Modified in the worktree or untracked (`git add`).
+    /// Modified in the worktree or untracked.
     Unstaged,
     /// In the index (`git restore --staged`, `git reset`).
     Staged,
@@ -152,6 +153,64 @@ pub fn git_changed(which: Changes) -> Generator {
             v.push(sug(relative_to(path, prefix)).desc(state).kind(Kind::File).priority(55.0));
         }
         v
+    })
+}
+
+pub fn is_git_worktree(id: &str) -> bool {
+    matches!(id, "git:add" | "git:unstaged")
+}
+
+pub(crate) fn git_worktree(id: &str) -> Generator {
+    gen_fn(id, |cx| {
+        let prefix = cx.run(&["git", "rev-parse", "--show-prefix"]).unwrap_or_default();
+        let prefix = prefix.strip_suffix('\n').unwrap_or(&prefix);
+        let Some(out) = cx.run(&["git", "--no-optional-locks", "status", "--porcelain=v1", "-z", "-uall"]) else {
+            return vec![];
+        };
+        let mut records = out.split_terminator('\0');
+        let mut files = Vec::new();
+        let mut paths = HashMap::new();
+        while let Some(record) = records.next() {
+            let [x, y, b' ', ..] = *record.as_bytes() else { continue };
+            let original = if matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C') {
+                // In -z format the destination is first, followed by the original path.
+                records.next()
+            } else {
+                None
+            };
+            let staged = y == b' ';
+            let (description, change) = match (x, y) {
+                (b'?', b'?') => ("untracked", GitChange::Added),
+                (b'U', _) | (_, b'U') | (b'A', b'A') | (b'D', b'D') => ("conflict", GitChange::Modified),
+                _ => match if staged { x } else { y } {
+                    b'A' => ("added", GitChange::Added),
+                    b'C' => ("copied", GitChange::Added),
+                    b'D' => ("deleted", GitChange::Deleted),
+                    b'R' => ("renamed", GitChange::Modified),
+                    _ => ("modified", GitChange::Modified),
+                },
+            };
+            let path = &record[3..];
+            let kind = if path.ends_with('/') { Kind::Folder } else { Kind::File };
+            let mut file = sug(relative_to(path, prefix)).desc(description).kind(kind).priority(55.0);
+            file.git_status = Some(GitStatus::new(change, staged));
+            if let Some(&i) = paths.get(path) {
+                // A staged deletion and its untracked replacement can have the same path.
+                if !staged {
+                    files[i] = file;
+                }
+            } else {
+                paths.insert(path, files.len());
+                files.push(file);
+            }
+            if let Some(original) = original.filter(|_| x == b'R' || y == b'R') {
+                let mut source = sug(relative_to(original, prefix));
+                source.git_status = Some(GitStatus::new(GitChange::Deleted, y != b'R'));
+                source.git_folder_only = true;
+                files.push(source);
+            }
+        }
+        files
     })
 }
 
@@ -1059,6 +1118,7 @@ pub const BUILTIN_IDS: &[(&str, &str)] = &[
     ("git:commits", "the last 100 commits"),
     ("git:stashes", "stashes"),
     ("git:unstaged", "modified and untracked files"),
+    ("git:add", "modified and untracked files"),
     ("git:staged", "staged files"),
     ("git:modified", "modified tracked files"),
     ("docker:containers", "all containers"),
@@ -1148,6 +1208,7 @@ pub fn builtin(id: &str) -> Option<Generator> {
         "git:tags" => git_tags(),
         "git:commits" => git_commits(),
         "git:stashes" => git_stashes(),
+        "git:add" => git_worktree(id),
         "git:unstaged" => git_changed(Changes::Unstaged),
         "git:staged" => git_changed(Changes::Staged),
         "git:modified" => git_changed(Changes::Modified),
@@ -1240,7 +1301,8 @@ pub fn zoxide_dirs() -> Generator {
             cx.tokens[1..].iter().map(String::as_str).filter(|t| !t.is_empty() && !t.starts_with('-')).collect();
         let mut argv = vec!["zoxide", "query", "--list", "--"];
         argv.extend(&words);
-        let mut paths = cx.lines(&argv);
+        // zoxide lists every folder it knows (it checks each still exists): only the top is shown.
+        let mut paths = cx.first_lines(&argv, 40);
         if paths.is_empty() && cx.run(&["zoxide", "--version"]).is_none() {
             // rupa/z: `path|rank|time` lines.
             let data = std::env::var("_Z_DATA")
@@ -1280,7 +1342,8 @@ fn urlencode(s: &str) -> String {
 }
 
 fn http_json(cx: &GenCtx, url: &str, accept: Option<&str>) -> Option<serde_json::Value> {
-    let mut argv = vec!["curl", "-fsSL", "--max-time", "4", "-A", "lig (https://github.com/lig autocomplete)"];
+    let mut argv = vec!["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "4"];
+    argv.extend(["-A", "lig (https://github.com/lig autocomplete)"]);
     let header;
     if let Some(a) = accept {
         header = format!("Accept: {a}");
@@ -1494,7 +1557,8 @@ fn cached_download(cx: &GenCtx, url: &str, file: &str, max_age: std::time::Durat
         let tmp = path.with_extension(format!("{}.part", std::process::id()));
         let _ = std::fs::create_dir_all(path.parent()?);
         let tmp_s = tmp.to_string_lossy().into_owned();
-        if cx.run(&["curl", "-fsSL", "--max-time", "8", "-o", &tmp_s, url]).is_some() {
+        let https = ["--proto", "=https", "--proto-redir", "=https"];
+        if cx.run(&[&["curl", "-fsSL", "--max-time", "8"][..], &https, &["-o", &tmp_s, url]].concat()).is_some() {
             let _ = std::fs::rename(&tmp, &path);
         } else {
             let _ = std::fs::remove_file(&tmp);
@@ -1688,6 +1752,10 @@ pub fn flathub() -> Generator {
         let online = cx.run(&[
             "curl",
             "-fsSL",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
             "--max-time",
             "4",
             "-A",
@@ -1867,11 +1935,7 @@ fn cached_output(cx: &GenCtx, argv: &[&str], file: &str, max_age: std::time::Dur
         && let Some(out) = cx.run(argv).filter(|o| !o.trim().is_empty())
     {
         let _ = std::fs::create_dir_all(path.parent()?);
-        // Written whole, then renamed: another session never reads half of it.
-        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-        if std::fs::write(&tmp, &out).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-        }
+        let _ = crate::write_whole(&path, &out);
         return Some(out);
     }
     std::fs::read_to_string(path).ok()

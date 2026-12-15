@@ -34,7 +34,7 @@ RC = {
 
 @unittest.skipUnless(shutil.which('tmux'), 'tmux is required')
 class CompletersTmux(unittest.TestCase):
-    def start(self, kind, completers='["shell"]', extra_env=None, rc_extra=''):
+    def start(self, kind, completers='["shell"]', extra_env=None, rc_extra='', behavior=''):
         shell = SHELLS[kind]
         if not shell:
             self.skipTest(f'{kind} is unavailable')
@@ -48,7 +48,7 @@ class CompletersTmux(unittest.TestCase):
         (home / name).write_text(text + rc_extra)
         # Ubuntu's /etc/zsh/zshrc runs compinit, which can stop to ask about folders' permissions.
         (home / '.zshenv').write_text('skip_global_compinit=1\n')
-        (home / '.config/lig/config.toml').write_text(f'[behavior]\ncompleters = {completers}\nhelp_parsing = false\n')
+        (home / '.config/lig/config.toml').write_text(f'[behavior]\ncompleters = {completers}\nhelp_parsing = false\n{behavior}')
         self.state = directory / 'state'
         env = {'HOME': str(home), 'ZDOTDIR': str(home), 'HISTFILE': str(home / '.history'), 'XDG_CONFIG_HOME': str(home / '.config'),
                'XDG_DATA_HOME': str(home / '.local/share'), 'XDG_CACHE_HOME': str(home / '.cache'),
@@ -90,6 +90,75 @@ class CompletersTmux(unittest.TestCase):
         self.tmux('send-keys', '-t', 'test:0.0', 'Enter')
         self.wait('auto_cd not inserted', lambda s: self.prompt(s) == 'comp> setopt auto_cd')
 
+    def test_zsh_match_with_a_space_is_quoted_once(self):
+        """zsh hands its matches over quoted; lig quoted them again, so `two words` went in as
+        `two\\\\\\ words` and the next completion found nothing."""
+        self.start('zsh', rc_extra="ligq() { :; }; _ligq() { compadd 'two words' }; compdef _ligq ligq\n")
+        self.tmux('send-keys', '-t', 'test:0.0', '-l', 'ligq tw')
+        self.wait('no match from zsh', lambda s: 'two words' in self.popup(s))
+        self.tmux('send-keys', '-t', 'test:0.0', 'Enter')
+        self.wait('not inserted quoted once', lambda s: self.prompt(s) == 'comp> ligq two\\ words')
+
+    def test_zsh_keeps_reading_keys_while_a_slow_completer_runs(self):
+        """A completer that takes seconds (one reaching a host over ssh) held up every key,
+        cursor moves included, while zsh ran it for the popup."""
+        self.start('zsh', rc_extra="slow() { :; }; _slow() { sleep 3; compadd alpha beta }; compdef _slow slow\n")
+        self.tmux('send-keys', '-t', 'test:0.0', '-l', 'slow ')
+        self.wait('zsh not asked', lambda s: 'Asking zsh' in self.popup(s))
+        self.tmux('send-keys', '-t', 'test:0.0', '-l', 'al')
+        self.wait('typing held up by the completer', lambda s: self.prompt(s) == 'comp> slow al', timeout=1.5)
+        self.tmux('send-keys', '-t', 'test:0.0', 'Left')
+        self.tmux('send-keys', '-t', 'test:0.0', '-l', 'x')
+        self.wait('a cursor move held up by the completer', lambda s: self.prompt(s) == 'comp> slow axl', timeout=1.5)
+        self.tmux('send-keys', '-t', 'test:0.0', 'End', 'BSpace', 'BSpace')
+        self.tmux('send-keys', '-t', 'test:0.0', '-l', 'l')
+        self.wait('no answer once the completer finished', lambda s: 'alpha' in self.popup(s) and 'beta' not in self.popup(s), timeout=10)
+
+    def test_esc_takes_down_the_loading_message(self):
+        """Issue #80: with only "Asking zsh" on screen, Esc left it there until zsh answered."""
+        self.start('zsh', rc_extra="slow() { :; }; _slow() { sleep 3; compadd alpha }; compdef _slow slow\n")
+        self.tmux('send-keys', '-t', 'test:0.0', '-l', 'slow ')
+        self.wait('zsh not asked', lambda s: 'Asking zsh' in self.popup(s))
+        self.tmux('send-keys', '-t', 'test:0.0', 'Escape')
+        self.wait('the loading message stayed', lambda s: 'Asking zsh' not in s, timeout=1)
+        self.assertEqual(self.prompt(self.screen()), 'comp> slow')
+
+    def test_zsh_answer_for_less_of_the_word_stands_in_while_zsh_works(self):
+        """Typing on in a word shows the shorter word's answer, narrowed, until zsh answers."""
+        self.start('zsh', rc_extra="slow() { :; }; _slow() { sleep 2; compadd alpha alfalfa beta }; compdef _slow slow\n")
+        self.tmux('send-keys', '-t', 'test:0.0', '-l', 'slow ')
+        self.wait('no answer from zsh', lambda s: 'alfalfa' in self.popup(s) and 'beta' in self.popup(s), timeout=10)
+        self.tmux('send-keys', '-t', 'test:0.0', '-l', 'alp')
+        self.wait('the earlier answer did not stand in', lambda s: 'alpha' in self.popup(s) and 'Asking' not in self.popup(s), timeout=1)
+
+    def stray(self, marker):
+        return subprocess.run(['pgrep', '-f', f'sleep {marker}'], capture_output=True, text=True).stdout.split()
+
+    def test_zsh_stops_the_completer_when_the_line_is_accepted(self):
+        """Cancelling an ask takes down what its completer started, not just the forked shell."""
+        self.start('zsh', rc_extra="slow() { :; }; _slow() { command sleep 31.7; compadd alpha }; compdef _slow slow\n")
+        self.tmux('send-keys', '-t', 'test:0.0', '-l', 'slow ')
+        self.wait('zsh not asked', lambda s: 'Asking zsh' in self.popup(s))
+        self.wait('the completer never started', lambda s: self.stray('31.7'), timeout=3)
+        self.tmux('send-keys', '-t', 'test:0.0', 'C-u', 'Enter')
+        deadline = time.monotonic() + 3
+        while self.stray('31.7') and time.monotonic() < deadline:
+            time.sleep(.1)
+        self.assertEqual(self.stray('31.7'), [], 'the completer outlived its ask')
+
+    def test_zsh_gives_up_on_a_completer_past_the_deadline(self):
+        """A completer waiting for input nobody can give (ssh asking for a password) ends in an
+        empty answer, not a spinner for good."""
+        rc = "slow() { :; }; _slow() { command sleep 32.7; compadd alpha }; compdef _slow slow\n"
+        self.start('zsh', rc_extra=rc, behavior='generator_timeout_ms = 1000\n')
+        self.tmux('send-keys', '-t', 'test:0.0', '-l', 'slow ')
+        self.wait('zsh not asked', lambda s: 'Asking zsh' in self.popup(s))
+        self.wait('still asking past the deadline', lambda s: 'Asking zsh' not in self.popup(s), timeout=4)
+        deadline = time.monotonic() + 3
+        while self.stray('32.7') and time.monotonic() < deadline:
+            time.sleep(.1)
+        self.assertEqual(self.stray('32.7'), [], 'the completer outlived the deadline')
+
     def test_zsh_hooks_stay_quiet_in_a_child_shell(self):
         """Issue #67: zsh-autosuggestions' completion strategy edits the line in a zpty child,
         which inherits lig's hooks; its line isn't the one being typed."""
@@ -128,8 +197,8 @@ class CompletersTmux(unittest.TestCase):
             "precmd_functions+=(_plugin_load)\n"
         )
         cases = {
-            'loaded later': ('', 'orig-*,beep,run-help,set-local-history,which-command,yank,yank-pop,zle-*,_lig_insert'),
-            "the user's own list": ("ZSH_AUTOSUGGEST_IGNORE_WIDGETS=(mine)\n", 'mine,_lig_insert'),
+            'loaded later': ('', 'orig-*,beep,run-help,set-local-history,which-command,yank,yank-pop,zle-*,_lig_insert,_lig_ask,_lig_capture'),
+            "the user's own list": ("ZSH_AUTOSUGGEST_IGNORE_WIDGETS=(mine)\n", 'mine,_lig_insert,_lig_ask,_lig_capture'),
         }
         for name, (own, expected) in cases.items():
             with self.subTest(name):

@@ -307,8 +307,12 @@ pub fn mosh(args: &[String]) -> Result<i32> {
         }
     };
     let control = dir.join(format!("ssh-{}", std::process::id()));
+    // The file's name is all that keeps other users of the host from it: never a guessable one.
     let mut id = [0u8; 8];
-    let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut id));
+    if let Err(e) = std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut id)) {
+        eprintln!("lig: /dev/urandom: {e}; running plain mosh");
+        return Err(plain());
+    }
     let out = format!("/tmp/lig-mosh-{}", id.iter().map(|b| format!("{b:02x}")).collect::<String>());
     let host = Remote { control: control.clone(), dest: args[dest].clone() };
 

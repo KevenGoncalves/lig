@@ -64,10 +64,13 @@ class TrialLauncher(unittest.TestCase):
             self.assertIn('rect=Some', log)
             self.assertNotIn('git ch', log)
         finally:
+            # Closed before the wait: on macOS a process exits only once what it wrote to its
+            # terminal is read, and nothing reads it any more.
             if not reaped:
                 os.kill(pid, signal.SIGTERM)
-                os.waitpid(pid, 0)
             os.close(fd)
+            if not reaped:
+                os.waitpid(pid, 0)
             if debug is not None:
                 shutil.rmtree(debug.parent.parent)
 

@@ -30,6 +30,7 @@ mod procfs;
 mod pty;
 mod remote;
 mod resume;
+mod seqjoin;
 mod session;
 mod spec;
 mod specs;
@@ -347,6 +348,15 @@ pub fn lig_dir() -> PathBuf {
     }
 }
 
+/// Writes `data` to a file beside `path`, then renames it there: another session reading
+/// `path` meanwhile never sees half of it.
+pub fn write_whole(path: &Path, data: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&tmp, data).and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
 /// [`lig_dir`], made if needed: only a folder of this user's that no one else can write in.
 /// Another user could create it first in a shared `/tmp` and plant links in it, which lig would
 /// then write through.
@@ -416,7 +426,7 @@ fn ps_quote(s: &str) -> String {
 
 /// Homebrew keeps each version in `Cellar/<formula>/<version>`, removed after an upgrade;
 /// `opt/<formula>` always links to the current one.
-fn homebrew_opt(exe: &Path) -> Option<PathBuf> {
+pub(crate) fn homebrew_opt(exe: &Path) -> Option<PathBuf> {
     let parts: Vec<_> = exe.components().collect();
     let cellar = parts.iter().rposition(|c| c.as_os_str() == "Cellar")?;
     let formula = parts.get(cellar + 1)?;
@@ -762,10 +772,10 @@ fn verify_checksum(dir: &Path, archive: &str) -> Result<()> {
         .context("the download doesn't match its checksum")
 }
 
-/// `curl` with lig's timeouts; its output.
+/// `curl` with lig's timeouts, over https only (redirects included); its output.
 fn curl(args: &[&str]) -> Result<String> {
     let out = std::process::Command::new("curl")
-        .args(["-fsSL", "--connect-timeout", "10", "--max-time", "60"])
+        .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", "60"])
         .args(args)
         .output()
         .context("running curl (is it installed?)")?;
@@ -815,7 +825,13 @@ fn install_release(release: &serde_json::Value, latest: &str, target: &Path) -> 
     })?;
     let result = (|| -> Result<()> {
         println!("lig: downloading {archive}");
-        run(Command::new("curl").args(["-fsSL", "--max-time", "300", "-o"]).arg(work.join(&archive)).arg(&url))?;
+        let https = ["--proto", "=https", "--proto-redir", "=https"];
+        run(Command::new("curl")
+            .args(["-fsSL", "--max-time", "300"])
+            .args(https)
+            .arg("-o")
+            .arg(work.join(&archive))
+            .arg(&url))?;
         std::fs::write(work.join(format!("{archive}.sha256")), curl(&[&sum_url])?)?;
         verify_checksum(&work, &archive)?;
         // Windows' tar also reads zip files.
@@ -1178,7 +1194,7 @@ fn check_spec_file(path: &Path) -> Vec<String> {
 fn list_icons() {
     icons::detect();
     let cfg = config::Config::load();
-    icons::set_overrides(&cfg.icons);
+    icons::set_overrides(&cfg);
     let style = cfg.ui.icons;
     let nerd = icons::use_nerd(&style);
     println!("icons = \"{style}\" → using {}\n", if nerd { "Nerd Font glyphs" } else { "Unicode symbols" });
@@ -1193,7 +1209,7 @@ fn list_icons() {
 fn preview(args: PreviewArgs) {
     icons::detect();
     let cfg = config::Config::load();
-    icons::set_overrides(&cfg.icons);
+    icons::set_overrides(&cfg);
     let mut ui = cfg.ui;
     ui.theme = args.theme.unwrap_or(ui.theme);
     ui.border = args.border.unwrap_or(ui.border);

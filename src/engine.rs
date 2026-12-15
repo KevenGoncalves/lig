@@ -1,8 +1,8 @@
 //! The completion engine: walks a command line through its spec and
 //! produces ranked suggestions.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,8 @@ use crate::help::{HelpLoader, Lookup};
 use crate::parser::{self, CommandLine, Token};
 use crate::remote::{self, Remote};
 use crate::spec::{
-    self, Arg, GenCtx, GenSource, Generator, LoadSpec, Opt, Subcommand, SuggestionDef, Template, Trigger,
+    self, Arg, GenCtx, GenSource, Generator, GitChange, GitStatus, LoadSpec, Opt, Subcommand, SuggestionDef, Template,
+    Trigger,
 };
 pub use crate::spec::{Icon, Kind};
 use crate::specs;
@@ -60,6 +61,7 @@ pub struct Suggestion {
     pub kind: Kind,
     /// A more specific icon than the kind's, if known.
     pub icon: Option<Icon>,
+    pub git_status: Option<GitStatus>,
     /// Text to insert after deleting `delete` characters left of the cursor.
     pub insert: String,
     pub delete: usize,
@@ -80,13 +82,15 @@ pub struct Completion {
     /// completing a command name.
     pub command: String,
     /// Ask the shell (zsh, bash) what its Tab would offer for this line (`behavior.completers`);
-    /// the answer comes back as `ShellEnv::shell_answer`.
+    /// the answer comes back in `ShellEnv::shell_answers`.
     pub ask_shell: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ShellEnv {
     pub cwd: PathBuf,
+    /// Changes at each prompt so worktree suggestions refresh after staging or resetting.
+    pub prompt_stamp: Option<Instant>,
     pub path: Option<String>,
     pub aliases: Arc<HashMap<String, String>>,
     pub functions: Arc<Vec<String>>,
@@ -99,8 +103,8 @@ pub struct ShellEnv {
     pub shell_specs: Option<crate::nushell::ShellSpecs>,
     /// The shell lig runs, for its own completions (`behavior.completers`).
     pub shell: Option<PathBuf>,
-    /// The live shell's last answer (zsh, bash).
-    pub shell_answer: Option<ShellAnswer>,
+    /// The live shell's recent answers (zsh, bash), oldest first, each with when it came.
+    pub shell_answers: Arc<Vec<(Instant, ShellAnswer)>>,
 }
 
 /// What the shell's Tab offered for a line (left of the cursor): (name, description).
@@ -119,6 +123,7 @@ struct Cand {
     hidden: bool,
     kind: Kind,
     icon: Option<Icon>,
+    git_status: Option<GitStatus>,
     query: String,
     /// Characters left of the cursor that accepting it replaces.
     delete: usize,
@@ -126,6 +131,9 @@ struct Cand {
     suffix: String,
     /// Already matched by the generator itself; keep as is.
     unfiltered: bool,
+    /// Ranked after the files and folders listed for the same argument: zoxide's frecent
+    /// directories, as `z` itself goes to a folder under the current one first.
+    after_paths: bool,
 }
 
 /// The state of one completion request.
@@ -150,6 +158,10 @@ struct Cx<'a> {
     offer_dot: bool,
     /// The command whose arguments are being completed (`nvim` in `sudo nvim `).
     command: String,
+    /// Completing `git add` or `git stage`, whose older specs list files with `git:unstaged`.
+    git_add: bool,
+    /// `behavior.git_status_badges`: `git add` lists files with what is left to stage.
+    git_badges: bool,
     /// The argument has no generated values, so `.`, Enter and Back don't crowd them out.
     only_paths: bool,
     /// The shell needs asking (see [`Completion::ask_shell`]).
@@ -157,6 +169,10 @@ struct Cx<'a> {
 }
 
 impl Cx<'_> {
+    fn git_status_generator(&self, g: &Generator) -> bool {
+        self.git_badges && (g.id == "git:add" || (g.id == "git:unstaged" && self.git_add))
+    }
+
     /// Something needs to run before the suggestions are complete.
     fn wait(&mut self, what: String) {
         self.incomplete = true;
@@ -177,7 +193,9 @@ impl Cx<'_> {
     }
 
     fn push_def(&mut self, d: &SuggestionDef, fallback: Kind, query: &str, delete: usize) -> &mut Cand {
-        self.push(&d.meta, d.kind.unwrap_or(fallback), " ", query, delete)
+        let candidate = self.push(&d.meta, d.kind.unwrap_or(fallback), " ", query, delete);
+        candidate.git_status = d.git_status;
+        candidate
     }
 }
 
@@ -196,10 +214,12 @@ fn cand(m: &spec::Meta, kind: Kind, suffix: &str) -> Cand {
         hidden: m.hidden,
         kind,
         icon: m.icon,
+        git_status: None,
         query: String::new(),
         delete: 0,
         suffix: suffix.to_string(),
         unfiltered: false,
+        after_paths: false,
     }
 }
 
@@ -213,6 +233,13 @@ const REMOTE_TIMEOUT: Duration = Duration::from_secs(2);
 /// More than this is never useful in a popup.
 const MAX_SUGGESTIONS: usize = 500;
 
+#[derive(Clone)]
+struct Generated {
+    at: Instant,
+    prompt_stamp: Option<Instant>,
+    defs: Arc<Vec<SuggestionDef>>,
+}
+
 pub struct Engine {
     store: Store,
     cfg: Behavior,
@@ -220,9 +247,9 @@ pub struct Engine {
     /// Loaded specs by command name (`None`: there is none).
     specs: HashMap<String, Option<Arc<Subcommand>>>,
     /// Generator results by generator, context and trigger state.
-    gen_cache: HashMap<String, (Instant, Vec<SuggestionDef>)>,
+    gen_cache: HashMap<String, Generated>,
     /// The last results per generator and context, shown while fresh ones load.
-    last_results: HashMap<String, Vec<SuggestionDef>>,
+    last_results: HashMap<String, Generated>,
     /// Executables on PATH: (when listed, the PATH, names).
     path_cmds: Option<(Instant, String, Arc<BTreeSet<String>>)>,
     spec_cmds: Option<Arc<HashSet<String>>>,
@@ -381,6 +408,8 @@ impl Engine {
             manual,
             offer_dot: false,
             command: String::new(),
+            git_add: false,
+            git_badges: self.cfg.git_status_badges,
             only_paths: true,
             ask_shell: None,
         };
@@ -429,24 +458,32 @@ impl Engine {
             // zsh and bash answer through the session, from the live shell.
             let live = cx.env.shell.as_deref().map(|s| basename(&s.to_string_lossy()).to_string());
             if let Some(shell) = live.filter(|s| completer == "shell" && matches!(s.as_str(), "zsh" | "bash")) {
-                match cx.env.shell_answer.as_deref() {
-                    Some((line, items)) if line == cx.line => {
-                        if items.is_empty() {
-                            continue;
-                        }
-                        let answer = Answer {
-                            items: items.iter().map(|(n, d)| (n.clone(), d.clone(), false)).collect(),
-                            paths: None,
-                        };
-                        self.use_answer(answer, cx);
-                        return true;
-                    }
-                    _ => {
-                        cx.ask_shell = Some(cx.line.to_string());
-                        cx.loading.get_or_insert_with(|| format!("Asking {shell}"));
-                        return true;
-                    }
+                // At least a second, or with no cache at all an answer would be stale on arrival
+                // and the line asked about again without end.
+                let ttl = Duration::from_millis(self.cfg.generator_cache_ms).max(Duration::from_secs(1));
+                let answers = cx.env.shell_answers.clone();
+                let exact = answers.iter().rev().find(|(_, a)| a.0 == cx.line);
+                let fresh = exact.filter(|(at, _)| at.elapsed() < ttl);
+                if fresh.is_some_and(|(_, a)| a.1.is_empty()) {
+                    continue;
                 }
+                if fresh.is_none() {
+                    cx.ask_shell = Some(cx.line.to_string());
+                }
+                // While zsh works on this line, its last answer for it, or one for less of the
+                // same word, stands in: narrowed by what was typed since, it is what zsh would
+                // mostly offer.
+                let shown = fresh.or(exact).or_else(|| stand_in(&answers, cx.line)).filter(|(_, a)| !a.1.is_empty());
+                let Some((_, answer)) = shown else {
+                    cx.loading.get_or_insert_with(|| format!("Asking {shell}"));
+                    return true;
+                };
+                let answer = Answer {
+                    items: answer.1.iter().map(|(n, d)| (n.clone(), d.clone(), false)).collect(),
+                    paths: None,
+                };
+                self.use_answer(answer, cx);
+                return true;
             }
             let Some((argv, vars)) = completer_command(&completer, cx) else { continue };
             let key = format!("{completer}\0{}\0{line}", cx.env.cwd.display());
@@ -576,6 +613,9 @@ impl Engine {
             }
         }
 
+        // Older Git specs use git:unstaged for add and stage.
+        cx.git_add = cx.command == "git" && node.meta.names.iter().any(|name| matches!(name.as_str(), "add" | "stage"));
+
         // --- the token under the cursor
         let cur = cx.cl.current.clone();
         if let Some((opt, k)) = pending {
@@ -671,6 +711,11 @@ impl Engine {
                     }
                 }
                 merged.subcommands.extend(sub.subcommands.iter().cloned());
+                // Arguments the spec writes out win: `--help` only says what they're called, a
+                // spec what they are (`template = "filepaths"`).
+                if !sub.args.is_empty() {
+                    merged.args = sub.args.clone();
+                }
                 merged.load_spec = None;
                 Arc::new(merged)
             }
@@ -751,6 +796,10 @@ impl Engine {
         for g in &a.generators {
             self.generator(g, cx, query, delete);
         }
+        if a.generators.iter().any(|g| cx.git_status_generator(g)) {
+            // Some shells receive the accepted path over a control-delimited terminal transport.
+            cx.cands.retain(|c| !matches!(c.kind, Kind::File | Kind::Folder) || !c.label.chars().any(char::is_control));
+        }
     }
 
     fn generator(&mut self, g: &Arc<Generator>, cx: &mut Cx<'_>, query: &str, delete: usize) {
@@ -758,6 +807,7 @@ impl Engine {
             return;
         }
         let cur = &cx.word;
+        let git_worktree = cx.git_status_generator(g);
         let after_last =
             |s: &str, chars: &str| s.char_indices().rfind(|&(_, c)| chars.contains(c)).map(|(i, c)| i + c.len_utf8());
         let (query, delete) = match g.query_term.as_deref().and_then(|chars| after_last(&cur.value, chars)) {
@@ -779,34 +829,128 @@ impl Engine {
         let host = cx.env.remote.as_ref().map_or("", |r| r.dest.as_str());
         let key = format!("{}\0{host}\0{}\0{}\0{}", g.id, cx.env.cwd.display(), before.join("\x1f"), trigger_key);
         let ttl = g.cache_ttl.unwrap_or(Duration::from_millis(self.cfg.generator_cache_ms));
+        let prompt_stamp = if git_worktree { cx.env.prompt_stamp } else { None };
 
         // Same generator and context, any trigger state: shown while fresh results are fetched.
         let context = format!("{}\0{host}\0{}\0{}", g.id, cx.env.cwd.display(), before.join("\x1f"));
         let defs = match self.gen_cache.get(&key) {
-            Some((t, defs)) if t.elapsed() < ttl => defs.clone(),
+            Some(cached) if cached.prompt_stamp == prompt_stamp && cached.at.elapsed() < ttl => {
+                Arc::clone(&cached.defs)
+            }
             _ if !cx.run_generators => {
                 cx.wait(loading_label(&g.id));
-                if let Some(stale) = self.last_results.get(&context) {
-                    for d in stale {
-                        cx.push_def(d, Kind::Arg, &query, delete);
+                if let Some(stale) = self.last_results.get(&context).filter(|r| r.prompt_stamp == prompt_stamp) {
+                    if git_worktree {
+                        self.git_worktree_paths(cx, &stale.defs, &query, delete);
+                    } else {
+                        for d in stale.defs.iter() {
+                            cx.push_def(d, Kind::Arg, &query, delete);
+                        }
                     }
                 }
                 return;
             }
             _ => {
-                let defs = self.run_generator(g, cx);
-                self.gen_cache.insert(key, (Instant::now(), defs.clone()));
+                // With badges on, `git add` lists files with their status; off, as it always did.
+                let upgraded = match g.id.as_str() {
+                    "git:unstaged" if git_worktree => Some(specs::gens::git_worktree(&g.id)),
+                    "git:add" if !git_worktree => Some(specs::gens::git_changed(specs::gens::Changes::Unstaged)),
+                    _ => None,
+                };
+                let defs = Arc::new(self.run_generator(upgraded.as_ref().unwrap_or(g), cx));
+                let generated = Generated { at: Instant::now(), prompt_stamp, defs: Arc::clone(&defs) };
+                self.gen_cache.insert(key, generated.clone());
                 if !defs.is_empty() {
-                    self.last_results.insert(context, defs.clone());
+                    self.last_results.insert(context, generated);
                 }
                 defs
             }
         };
+        if git_worktree {
+            self.git_worktree_paths(cx, &defs, &query, delete);
+            return;
+        }
         let icon = generator_icon(&g.id);
-        for d in &defs {
+        for d in defs.iter() {
             let c = cx.push_def(d, Kind::Arg, &query, delete);
             c.unfiltered = !g.filter;
             c.icon = c.icon.or(icon);
+            c.after_paths = g.id == "zoxide:dirs";
+        }
+    }
+
+    fn git_worktree_paths(&self, cx: &mut Cx<'_>, defs: &[SuggestionDef], query: &str, delete: usize) {
+        let (dir, base, basename_delete) = file_query(&cx.word);
+        let active = normalize_path(&file_dir(&cx.env.cwd, dir));
+        let mut existing = HashMap::new();
+        for (i, c) in cx.cands.iter().enumerate().filter(|(_, c)| {
+            matches!(c.kind, Kind::File | Kind::Folder) && c.query == base && c.delete == basename_delete
+        }) {
+            let winner = existing.entry((c.kind == Kind::Folder, c.label.clone())).or_insert(i);
+            // Match the final ranking so a duplicate from another generator cannot hide the badge.
+            if c.priority.total_cmp(&cx.cands[*winner].priority).is_gt() {
+                *winner = i;
+            }
+        }
+        let base = base.to_owned();
+        let mut folders = BTreeMap::new();
+        for def in defs {
+            let Some(name) = def.meta.names.first() else { continue };
+            let Some(status) = def.git_status else { continue };
+            // A name unsafe to insert can still prevent an enclosing folder from being fully staged.
+            let offer = !def.git_folder_only && !name.chars().any(char::is_control);
+            let path = normalize_path(&cx.env.cwd.join(name));
+            let Ok(relative) = path.strip_prefix(&active) else {
+                if offer {
+                    cx.push_def(def, Kind::File, query, delete);
+                }
+                continue;
+            };
+            let mut parts = relative.iter();
+            let Some(first) = parts.next().and_then(|part| part.to_str()) else { continue };
+            if first.chars().any(char::is_control) {
+                continue;
+            }
+            let descendant = parts.next().is_some();
+            let folder = format!("{first}{SEP}");
+            let directory = def.kind == Some(Kind::Folder)
+                || (!descendant
+                    && status.change != GitChange::Deleted
+                    && existing.contains_key(&(true, folder.clone()))
+                    && (cx.env.remote.is_some() || path.symlink_metadata().is_ok_and(|meta| meta.is_dir())));
+            if descendant || directory {
+                folders
+                    .entry(folder)
+                    .and_modify(|(summary, direct): &mut (GitStatus, bool)| {
+                        *summary = summary.combine(status);
+                        *direct |= !descendant;
+                    })
+                    .or_insert((status, !descendant));
+                if descendant && offer {
+                    cx.push_def(def, Kind::File, query, delete);
+                }
+            } else if !offer {
+                continue;
+            } else if let Some(&i) = existing.get(&(false, first.to_owned())) {
+                let c = &mut cx.cands[i];
+                c.git_status = def.git_status;
+                c.description.clone_from(&def.meta.description);
+                c.priority = c.priority.max(def.meta.priority.unwrap_or(c.priority));
+            } else {
+                let mut def = def.clone();
+                def.meta.names = vec![first.to_owned()];
+                cx.push_def(&def, Kind::File, &base, basename_delete);
+            }
+        }
+        for (folder, (status, direct)) in folders {
+            if let Some(&i) = existing.get(&(true, folder.clone())) {
+                cx.cands[i].git_status = Some(status);
+            } else if (direct || status.change == GitChange::Deleted)
+                && (!folder.starts_with('.') || base.starts_with('.') || self.cfg.show_hidden_files)
+            {
+                let def = spec::sug(folder).kind(Kind::Folder).priority(55.0);
+                cx.push_def(&def, Kind::Folder, &base, basename_delete).git_status = Some(status);
+            }
         }
     }
 
@@ -834,7 +978,9 @@ impl Engine {
     }
 
     fn files(&mut self, cx: &mut Cx<'_>, folders_only: bool) {
-        if folders_only && cx.only_paths {
+        // Next to generated values (zoxide's directories for `z`) only once a path is typed:
+        // then it's folders being walked, and Enter and Back crowd out nothing.
+        if folders_only && (cx.only_paths || cx.word.value.contains(is_sep)) {
             folder_navigation(cx);
         }
         let cur = &cx.word.clone();
@@ -859,14 +1005,7 @@ impl Engine {
             cx.push(&meta, Kind::Arg, "", &cur.value, cur.raw.chars().count());
             cx.offer_dot = false;
         }
-        let (dir_part, base) = match cur.value.rfind(is_sep) {
-            Some(i) => (&cur.value[..=i], &cur.value[i + 1..]),
-            None => ("", cur.value.as_str()),
-        };
-        let delete = match cur.raw.rfind(is_sep) {
-            Some(i) => cur.raw[i + 1..].chars().count(),
-            None => cur.raw.chars().count(),
-        };
+        let (dir_part, base, delete) = file_query(cur);
         let listed = match cx.env.remote.clone() {
             Some(r) => self.remote_dir(&r, cx, dir_part),
             None => local_dir(&cx.env.cwd, dir_part),
@@ -1095,6 +1234,7 @@ impl Engine {
         // for commands that open them (`nvim `, `code `).
         let files_first = self.cfg.files_first || self.cfg.files_first_commands.contains(&cx.command);
         let kind_tier = |idx: usize| match cx.cands[idx].kind {
+            _ if cx.cands[idx].after_paths => 3,
             Kind::Option => 1,
             Kind::File | Kind::Folder if !files_first => 2,
             _ => 0,
@@ -1127,6 +1267,7 @@ impl Engine {
                 description: c.description.as_deref().unwrap_or("").lines().next().unwrap_or("").trim().to_string(),
                 kind: c.kind,
                 icon: c.icon,
+                git_status: c.git_status,
                 insert,
                 delete: c.delete,
                 back,
@@ -1233,6 +1374,13 @@ fn parent_path(raw: &str) -> Option<String> {
         // Nothing to strip: go further up.
         "" | "." | ".." | "~" => format!("{raw}..{SEP}"),
         _ => head.to_string(),
+    })
+}
+
+/// The latest answer for this line cut back within the word being typed, if any.
+fn stand_in<'a>(answers: &'a [(Instant, ShellAnswer)], line: &str) -> Option<&'a (Instant, ShellAnswer)> {
+    answers.iter().rev().filter(|(_, a)| line.len() > a.0.len() && line.starts_with(a.0.as_str())).find(|(_, a)| {
+        !line[a.0.len()..].contains(|c: char| c.is_whitespace() || matches!(c, '/' | ':' | '=' | '\\' | '\'' | '"'))
     })
 }
 
@@ -1380,17 +1528,40 @@ fn glob(pattern: &str, name: &str) -> bool {
     p[i..].iter().all(|&c| c == '*')
 }
 
-/// The folder `dir_part` as typed: `src/`, `~/x/`, `/etc/`, or empty for `cwd`.
-fn local_dir(cwd: &std::path::Path, dir_part: &str) -> Listing {
-    let dir = if dir_part.is_empty() {
-        cwd.to_path_buf()
-    } else if let Some(rel) = dir_part.strip_prefix('~').filter(|r| r.starts_with(is_sep)).map(|r| &r[1..]) {
+fn file_query(word: &Token) -> (&str, &str, usize) {
+    let split = word.value.rfind(is_sep).map_or(0, |i| i + 1);
+    let delete_from = word.raw.rfind(is_sep).map_or(0, |i| i + 1);
+    (&word.value[..split], &word.value[split..], word.raw[delete_from..].chars().count())
+}
+
+fn file_dir(cwd: &Path, dir_part: &str) -> PathBuf {
+    if let Some(rel) = dir_part.strip_prefix('~').filter(|r| r.starts_with(is_sep)).map(|r| &r[1..]) {
         dirs::home_dir().unwrap_or_default().join(rel)
     } else {
         // An absolute `dir_part` replaces the cwd.
         cwd.join(dir_part)
-    };
-    let Ok(rd) = std::fs::read_dir(&dir) else { return Arc::default() };
+    }
+}
+
+// Deleted paths cannot be canonicalized through the filesystem.
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir if resolved.file_name().is_some_and(|name| name != "..") => {
+                resolved.pop();
+            }
+            Component::ParentDir if resolved.has_root() => {}
+            _ => resolved.push(component),
+        }
+    }
+    resolved
+}
+
+/// The folder `dir_part` as typed: `src/`, `~/x/`, `/etc/`, or empty for `cwd`.
+fn local_dir(cwd: &Path, dir_part: &str) -> Listing {
+    let Ok(rd) = std::fs::read_dir(file_dir(cwd, dir_part)) else { return Arc::default() };
     Arc::new(
         rd.flatten()
             .take(5000)
@@ -1519,6 +1690,24 @@ mod tests {
         assert_eq!(parent_path("").as_deref(), Some(r"..\"));
         assert_eq!(basename(r"C:\Program Files\Git\cmd\git.EXE"), "git");
         assert!(is_sep('\\') && is_sep('/'));
+    }
+
+    #[test]
+    fn a_shorter_word_answer_stands_in_only_within_the_word() {
+        let now = Instant::now();
+        let answers: Vec<(Instant, ShellAnswer)> = ["leech ", "leech host:", "leech host:dir"]
+            .into_iter()
+            .map(|l| (now, Arc::new((l.to_string(), vec![]))))
+            .collect();
+        let line = |l: &str| stand_in(&answers, l).map(|(_, a)| a.0.clone());
+        assert_eq!(line("leech host:dirt").as_deref(), Some("leech host:dir"));
+        assert_eq!(line("leech host:x").as_deref(), Some("leech host:"));
+        assert_eq!(line("leech ho").as_deref(), Some("leech "));
+        // Past a separator the shell would list somewhere else.
+        assert_eq!(line("leech host:dir/a"), None);
+        assert_eq!(line("leech host:dir b"), None);
+        // The line itself is not a stand-in for itself.
+        assert_eq!(line("leech host:"), None);
     }
 
     fn tool() -> Subcommand {
@@ -1746,6 +1935,21 @@ mod tests {
         let labels: Vec<String> = labels(&mut e, &env, "mine -").into_iter().map(|r| r.0).collect();
         assert_eq!(labels.iter().filter(|l| l.contains("-r")).count(), 1, "{labels:?}");
         assert!(labels.contains(&"-r, --recursive".into()) && labels.contains(&"-x".into()), "{labels:?}");
+    }
+
+    #[test]
+    fn a_specs_own_arguments_win_over_loaded_ones() {
+        let (mut e, env) = engine();
+        e.insert_spec(cmd("helped", "").opt(opt("-o, --output", "Output file")).arg(arg("inputs")));
+        let mut ours = cmd("mine", "").arg(arg("file").files());
+        ours.load_spec = Some(LoadSpec::Name("helped".into()));
+        e.insert_spec(ours);
+        e.insert_spec(cmd("bare", "").load("helped"));
+        let names = |e: &mut Engine, line| labels(e, &env, line).into_iter().map(|r| r.0).collect::<Vec<_>>();
+        let mine = names(&mut e, "mine ");
+        assert!(mine.contains(&"file.txt".into()) && mine.contains(&"-o, --output".into()), "{mine:?}");
+        // Without arguments of its own, the loaded spec's stay.
+        assert!(!names(&mut e, "bare ").contains(&"file.txt".into()));
     }
 
     #[test]
@@ -2061,6 +2265,20 @@ mod tests {
         assert!(e.complete("tool -o sub\\ dir/", &env, true, false).items.iter().all(|s| s.kind != Kind::Execute));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn zoxide_comes_after_local_folders_and_paths_get_enter_and_back() {
+        let (mut e, env) = engine();
+        let frecent = spec::gen_fn("zoxide:dirs", |_| vec![spec::sug("~/far/away")]).unfiltered();
+        e.insert_spec(cmd("jump", "").arg(arg("dir").folders().generator(frecent)));
+        let c = e.complete("jump ", &env, true, false).items;
+        let names: Vec<&str> = c.iter().map(|s| s.label.as_str()).collect();
+        // Like `z` itself, a folder here comes before a frecent one; no Back next to them.
+        assert_eq!(names, ["sub dir/", "~/far/away"]);
+        let c = e.complete("jump sub\\ dir/", &env, true, false).items;
+        assert_eq!((c[0].kind, c[1].kind), (Kind::Execute, Kind::Back), "{c:?}");
+    }
+
     // POSIX paths and quoting; Windows has its own tests.
     #[cfg(unix)]
     #[test]
@@ -2083,6 +2301,193 @@ mod tests {
         assert_eq!(r[0].0, "checkout");
         let r = labels(&mut e, &env, "sudo git commit --am");
         assert_eq!(r[0].0, "--amend");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_add_badges_keep_paths_and_aggregate_folders() {
+        use GitChange::{Added, Deleted, Modified};
+
+        let worktree = |change| Some(GitStatus::new(change, false));
+        let staged = |change| Some(GitStatus::new(change, true));
+
+        struct TestRepo(PathBuf);
+        impl Drop for TestRepo {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let (mut e, mut env) = engine();
+        e.cfg.git_status_badges = true;
+        let path = env.cwd.join("git-add-test");
+        std::fs::create_dir(&path).unwrap();
+        let repo = TestRepo(path);
+        let cwd = &repo.0;
+        let git = |args: &[&str]| {
+            let result = std::process::Command::new("git")
+                .current_dir(cwd)
+                .args([
+                    "-c",
+                    "user.name=Lig Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "-c",
+                    "core.hooksPath=.git/no-hooks",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{args:?}: {}", String::from_utf8_lossy(&result.stderr));
+        };
+        let write = |path: &str, content| std::fs::write(cwd.join(path), content).unwrap();
+        git(&["init", "-q"]);
+        for dir in ["sub", "gone", "new", "move-from", "move-to"] {
+            std::fs::create_dir(cwd.join(dir)).unwrap();
+        }
+        write("sub/modify.txt", "old");
+        write("gone/delete me.txt", "old");
+        write("clean.txt", "old");
+        write("rename.txt", "rename source");
+        write("move-from/only.txt", "cross-directory rename source");
+        write("recreated.txt", "removed and recreated file");
+        write("swap", "old");
+        git(&["add", "."]);
+        git(&["commit", "-qm", "Initial", "--no-gpg-sign"]);
+        git(&["mv", "rename.txt", "renamed.txt"]);
+        git(&["mv", "move-from/only.txt", "move-to/relocated.txt"]);
+        write("renamed.txt", "updated after rename");
+        git(&["rm", "--cached", "recreated.txt"]);
+        write("recreated.txt", "untracked replacement");
+        write("sub/modify.txt", "updated");
+        write("sub/new.txt", "new");
+        write("new/new.txt", "new");
+        write("new/staged.txt", "staged alongside an untracked file");
+        std::fs::remove_file(cwd.join("swap")).unwrap();
+        std::fs::create_dir(cwd.join("swap")).unwrap();
+        write("swap/child.txt", "replacement");
+        let unusual = "new \"x\" -> y.txt";
+        write(unusual, "new");
+        write("staged.txt", "staged");
+        git(&["add", "staged.txt", "sub/modify.txt", "new/staged.txt"]);
+        write("unsafe\u{7}.txt", "new");
+        git(&["init", "-q", "embedded"]);
+        write("embedded/README", "nested repository");
+        git(&["-C", "embedded", "add", "README"]);
+        git(&["-C", "embedded", "commit", "-qm", "Initial", "--no-gpg-sign"]);
+        std::fs::remove_dir_all(cwd.join("gone")).unwrap();
+
+        env.cwd = cwd.to_owned();
+        let items = e.complete("git add ", &env, true, false).items;
+        let by_name = |name| items.iter().find(|s| s.label == name).unwrap();
+        for (name, kind, status) in [
+            ("sub/", Kind::Folder, worktree(Modified)),
+            ("new/", Kind::Folder, worktree(Added)),
+            ("embedded/", Kind::Folder, worktree(Added)),
+            ("gone/", Kind::Folder, worktree(Deleted)),
+            ("gone/delete me.txt", Kind::File, worktree(Deleted)),
+            ("swap", Kind::File, worktree(Deleted)),
+            ("swap/", Kind::Folder, worktree(Added)),
+            ("renamed.txt", Kind::File, worktree(Modified)),
+            ("recreated.txt", Kind::File, worktree(Added)),
+            ("move-from/", Kind::Folder, staged(Deleted)),
+            ("move-to/", Kind::Folder, staged(Modified)),
+            (unusual, Kind::File, worktree(Added)),
+            ("staged.txt", Kind::File, staged(Added)),
+            ("clean.txt", Kind::File, None),
+        ] {
+            let item = by_name(name);
+            assert_eq!((item.kind, item.git_status), (kind, status), "{item:?}");
+            assert_eq!(items.iter().filter(|s| s.label == name).count(), 1, "{name}");
+        }
+        assert_eq!(by_name("gone/").insert, "gone/");
+        assert_eq!(by_name(unusual).insert, format!("{} ", parser::escape(unusual)));
+        assert!(items.iter().all(|s| s.label != "rename.txt"));
+        assert!(items.iter().all(|s| s.label != "move-from/only.txt"));
+        assert!(items.iter().all(|s| s.label != "embedded" && !s.insert.chars().any(char::is_control)));
+        let immediate = e.complete("git add unsafe", &env, false, false).items;
+        assert!(immediate.iter().all(|s| !s.insert.chars().any(char::is_control)));
+
+        let nested = e.complete("git add ./gone/del", &env, true, false).items;
+        let deleted = nested.iter().find(|s| s.git_status == worktree(Deleted)).unwrap();
+        assert_eq!((&*deleted.label, &*deleted.insert, deleted.delete), ("delete me.txt", "delete\\ me.txt ", 3));
+        let restore = e.complete("git restore ", &env, true, false).items;
+        assert!(restore.iter().any(|s| s.label == "staged.txt"));
+        assert!(restore.iter().all(|s| s.git_status.is_none()));
+        e.insert_spec(
+            cmd("worktree-changes", "").arg(arg("path").generator(specs::gens::builtin("git:unstaged").unwrap())),
+        );
+        let legacy = e.complete("worktree-changes ", &env, true, false).items;
+        assert!(legacy.iter().any(|s| s.label == "renamed.txt"));
+        assert!(legacy.iter().all(|s| s.label != "staged.txt" && s.git_status.is_none()));
+
+        env.cwd = cwd.join("sub");
+        let nested = e.complete("git add ", &env, true, false).items;
+        assert!(
+            nested
+                .iter()
+                .any(|s| s.label == "modify.txt" && s.insert == "modify.txt " && s.git_status == staged(Modified))
+        );
+        assert!(nested.iter().any(|s| s.label == "new.txt" && s.git_status == worktree(Added)));
+        let sibling = e.complete("git add ../gone/del", &env, true, false).items;
+        assert!(sibling.iter().any(|s| s.insert == "delete\\ me.txt " && s.git_status == worktree(Deleted)));
+
+        env.cwd = cwd.to_owned();
+        for id in ["git:add", "git:unstaged"] {
+            let generator = specs::gens::builtin(id).unwrap();
+            e.insert_spec(cmd("git", "").sub(cmd("add", "").arg(arg("pathspec").files().generator(generator))));
+            let suggestions = e.complete("git add ", &env, true, false).items;
+            for name in ["sub/", "new/", "gone/", "embedded/", "renamed.txt", "staged.txt", unusual] {
+                let expected = by_name(name);
+                let mut matches = suggestions.iter().filter(|s| s.label == name);
+                let actual = matches.next().unwrap();
+                assert!(matches.next().is_none(), "{id}: {name}");
+                assert_eq!(
+                    (actual.git_status, &actual.insert),
+                    (expected.git_status, &expected.insert),
+                    "{id}: {name}"
+                );
+            }
+        }
+        git(&["add", "--", "sub/new.txt", "new/new.txt", "gone"]);
+        write("new/uninsertable\u{7}.txt", "outstanding change");
+        env.prompt_stamp = Some(Instant::now());
+        let quick = e.complete("git add ", &env, false, false);
+        assert!(quick.incomplete);
+        assert!(quick.items.iter().all(|s| s.git_status.is_none()));
+        let items = e.complete("git add ", &env, true, false).items;
+        for (name, status) in [
+            ("sub/", staged(Modified)),
+            ("new/", worktree(Added)),
+            ("gone/", staged(Deleted)),
+            ("gone/delete me.txt", staged(Deleted)),
+        ] {
+            assert!(items.iter().any(|s| s.label == name && s.git_status == status), "{name}");
+        }
+        assert!(items.iter().all(|s| !s.insert.chars().any(char::is_control)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_add_lists_files_as_before_without_badges() {
+        let (mut e, mut env) = engine();
+        e.cfg.git_status_badges = false;
+        let dir = env.cwd.join("git-add-plain-test");
+        std::fs::create_dir(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").current_dir(&dir).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q"]);
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/new.txt"), "new").unwrap();
+        std::fs::write(dir.join("top.txt"), "new").unwrap();
+        env.cwd = dir.clone();
+        let with = |e: &mut Engine, line| e.complete(line, &env, true, false).items;
+        let plain = with(&mut e, "git add ");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(plain.iter().all(|s| s.git_status.is_none()), "{plain:?}");
+        assert!(plain.iter().any(|s| s.label == "sub/new.txt"), "{plain:?}");
+        assert!(plain.iter().any(|s| s.label == "top.txt"), "{plain:?}");
     }
 
     #[test]

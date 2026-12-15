@@ -40,6 +40,8 @@ const INSERT_KEY: &str = "\x1b[9147~";
 const ZSH_COMPLETE_KEY: &[u8] = b"\x1b[9148~";
 /// How long zsh or bash has to answer that before it's asked once more.
 const SHELL_ANSWER_WAIT: Duration = Duration::from_secs(2);
+/// How many of the shell's answers are kept, to reuse and to stand in for a longer word.
+const SHELL_ANSWERS_KEPT: usize = 32;
 /// Ctrl+Alt+Shift+F12: the insert key of fish and PowerShell.
 const SNAPSHOT_INSERT_KEY: &str = "\x1b[24;8~";
 /// Ctrl+Alt+Shift+F11: asks PowerShell for its line (fish gets `SIGUSR1`).
@@ -53,6 +55,9 @@ const HOST_FIRST_ASK: Duration = Duration::from_millis(100);
 /// cmd's prompt marker arrives ahead of the prompt it marks (ConPTY passes it through
 /// before drawing), so the input starts where the cursor rests once output pauses this long.
 const PROMPT_SETTLE: Duration = Duration::from_millis(30);
+/// How long the shell's output waits for the rest of an escape string before it goes out
+/// as it is (Windows, see `seqjoin.rs`): the program may have died halfway through an image.
+const JOIN_WAIT: Duration = Duration::from_millis(150);
 /// How often a running session looks for a new theme in `config.toml` (when it draws, and
 /// while the popup is open).
 const CONFIG_POLL: Duration = Duration::from_millis(250);
@@ -81,6 +86,7 @@ enum Event {
     /// command they complete, aliases expanded.
     Done {
         line: String,
+        prompt_stamp: Option<Instant>,
         items: Vec<Suggestion>,
         loading: Option<String>,
         command: String,
@@ -612,12 +618,27 @@ fn program_relay(shell: &Path, login: bool, resumed: bool, token: Option<&str>) 
     let outer = token?.to_string();
     let pid = std::process::id();
     let exe = crate::process::executable(pid).or_else(|| std::env::current_exe().ok())?;
-    let mut prefix = vec![exe.to_str()?.to_string(), "shell".into(), "--shell".into(), shell.to_str()?.to_string()];
+    let program = resume_program(&exe, std::env::var_os("PATH").as_deref())?;
+    let mut prefix = vec![program, "shell".into(), "--shell".into(), shell.to_str()?.to_string()];
     if login {
         prefix.push("--login".into());
     }
     prefix.push("--".into());
     Some(crate::resume::Relay::new(outer, crate::resume::token()?, pid, prefix, resumed))
+}
+
+/// How a program resume record names lig: `lig` when that finds this binary on `PATH`, so a
+/// terminal's trust rule for it outlives upgrades; else its path, through Homebrew's `opt` link
+/// rather than the `Cellar` folder of one version.
+#[cfg(unix)]
+fn resume_program(exe: &Path, path: Option<&std::ffi::OsStr>) -> Option<String> {
+    let real = exe.canonicalize().ok()?;
+    let first = path.and_then(|p| p.to_str()).and_then(|p| crate::help::which("lig", p));
+    if first.and_then(|p| p.canonicalize().ok()).as_ref() == Some(&real) {
+        return Some("lig".into());
+    }
+    let opt = crate::homebrew_opt(&real).filter(|opt| opt.canonicalize().ok().as_ref() == Some(&real));
+    opt.unwrap_or(real).to_str().map(str::to_string)
 }
 
 #[cfg(windows)]
@@ -723,6 +744,8 @@ pub fn run(shell: PathBuf, login: bool, resume: Vec<String>, token: Option<Strin
     let query_file = insert_file.with_extension("query");
     let cfg = Config::load();
     let mut cmd = shell_command(&shell, login);
+    // How long zsh works on what its Tab would offer before it answers nothing, in seconds.
+    cmd.env("LIG_SHELL_ASK_TIMEOUT", format!("{:.3}", cfg.behavior.generator_timeout_ms as f64 / 1000.0));
     // Program resume: zsh, bash and fish have the function that runs the program.
     let resumable = matches!(shell_name(&shell).as_str(), "zsh" | "bash" | "fish");
     let relay = (resumable && cfg.behavior.program_resume)
@@ -757,20 +780,25 @@ pub fn run(shell: PathBuf, login: bool, resume: Vec<String>, token: Option<Strin
     };
     let tty = pty_handle.tty_name();
     let shell_pid = pty_handle.pid();
+    // No mirror while lig reports program resume records as its own: the terminal checks that
+    // lig's process is still the `lig shell` the record starts, and the mirror would make it
+    // look like the shell or the program in it.
     #[cfg(unix)]
-    let _mirror = shell_pid.and_then(|pid| {
+    let mirrored = shell_pid.filter(|_| relay.is_none());
+    #[cfg(unix)]
+    let _mirror = mirrored.and_then(|pid| {
         crate::mirror::spawn(pid, std::env::var_os("SHELL").unwrap_or_else(|| shell.clone().into_os_string()))
     });
     // macOS: the zellij mirror above takes zellij's API; this one is what `ps`, tmux and WezTerm see.
     #[cfg(target_os = "macos")]
-    let _mirror_argv = shell_pid.and_then(|pid| {
+    let _mirror_argv = mirrored.and_then(|pid| {
         crate::mirror_argv::spawn(pid, std::env::var_os("SHELL").unwrap_or_else(|| shell.clone().into_os_string()))
     });
 
     let raw = term::RawMode::enable()?;
     crate::log(&format!("startup shell={} size={rows}x{cols} origin=async", shell.display()));
     let parser = vt100::Parser::new(rows, cols, usize::from(rows));
-    crate::icons::set_overrides(&cfg.icons);
+    crate::icons::set_overrides(&cfg);
 
     let (tx, rx) = unbounded::<Event>();
     let startup_cursor = StartupCursor::new();
@@ -833,6 +861,7 @@ pub fn run(shell: PathBuf, login: bool, resume: Vec<String>, token: Option<Strin
         shell_pty: pty_handle,
         parser,
         osc: OscFilter::new(relay.is_some()),
+        join: cfg!(windows).then(Default::default),
         images: Default::default(),
         relay,
         resume_line: if resume_file.is_some() { ResumeLine::Waiting } else { ResumeLine::None },
@@ -887,6 +916,7 @@ pub fn run(shell: PathBuf, login: bool, resume: Vec<String>, token: Option<Strin
         last_output: Instant::now(),
     };
     s.event_loop(&rx);
+    s.flush_join(true);
 
     s.clear_popup();
     let _ = std::fs::remove_file(&s.insert_file);
@@ -1129,6 +1159,7 @@ fn worker(rx: Receiver<Request>, tx: Sender<Event>, behavior: crate::config::Beh
         let c = engine.complete(&req.line, &req.env, false, req.manual);
         let _ = tx.send(Event::Done {
             line: req.line.clone(),
+            prompt_stamp: req.env.prompt_stamp,
             items: c.items,
             loading: c.loading,
             command: c.command,
@@ -1138,6 +1169,7 @@ fn worker(rx: Receiver<Request>, tx: Sender<Event>, behavior: crate::config::Beh
             let c = engine.complete(&req.line, &req.env, true, req.manual);
             let _ = tx.send(Event::Done {
                 line: req.line,
+                prompt_stamp: req.env.prompt_stamp,
                 items: c.items,
                 loading: c.loading.filter(|_| c.ask_shell.is_some()),
                 command: c.command,
@@ -1277,6 +1309,8 @@ struct Session {
     parser: vt100::Parser,
     osc: OscFilter,
     images: crate::images::Placements,
+    /// Windows: keeps the shell's escape strings (images) whole for the console (issue #77).
+    join: Option<crate::seqjoin::SeqJoin>,
     /// Program resume (see resume.rs), with `behavior.program_resume` on.
     relay: Option<crate::resume::Relay>,
     /// The program lig was started to resume, run at the first prompt.
@@ -1406,6 +1440,10 @@ impl Session {
             if let Some(w) = self.resync_wake() {
                 deadline = Some(deadline.map_or(w, |d| d.min(w)));
             }
+            if let Some(since) = self.join.as_ref().and_then(crate::seqjoin::SeqJoin::held_since) {
+                let w = since + JOIN_WAIT;
+                deadline = Some(deadline.map_or(w, |d| d.min(w)));
+            }
             if let Some(w) = self.shell_answer_due() {
                 deadline = Some(deadline.map_or(w, |d| d.min(w)));
             }
@@ -1457,6 +1495,7 @@ impl Session {
                     Ok(ev) => ev,
                     Err(RecvTimeoutError::Timeout) => {
                         self.expire_cursor_input();
+                        self.flush_join(false);
                         if self.drawn.is_some()
                             && self.config_checked.elapsed() >= CONFIG_POLL
                             && !self.reload_theme()
@@ -1521,7 +1560,10 @@ impl Session {
                     }
                 }
                 Event::Input(data, read_at) => self.on_terminal_input(data, read_at),
-                Event::Done { line, items, loading, command, ask_shell } => {
+                Event::Done { line, prompt_stamp, items, loading, command, ask_shell } => {
+                    if prompt_stamp != self.env.prompt_stamp {
+                        continue;
+                    }
                     if let Some(asked) = ask_shell {
                         self.ask_shell(asked);
                     }
@@ -1733,6 +1775,24 @@ impl Session {
             && self.remote.is_none()
             && self.shell_pid.zip(tty.as_deref()).is_some_and(|(pid, tty)| crate::process::foreign_program(pid, tty));
         self.foreign_checked = Instant::now();
+    }
+
+    /// The shell's output, out to the terminal; on Windows through [`crate::seqjoin`]. lig's
+    /// own drawing uses [`Self::write_out`]: it goes out before a string still coming.
+    fn write_child(&mut self, bytes: &[u8]) {
+        match self.join.as_mut().map(|j| j.feed(bytes)) {
+            Some(out) => self.write_out(&out),
+            None => self.write_out(bytes),
+        }
+    }
+
+    /// What the joiner holds goes out: it waited long enough, or (`now`) lig is ending.
+    fn flush_join(&mut self, now: bool) {
+        let due = |since: Instant| now || since.elapsed() >= JOIN_WAIT;
+        if let Some(j) = self.join.as_mut().filter(|j| j.held_since().is_some_and(due)) {
+            let held = j.take();
+            self.write_out(&held);
+        }
     }
 
     fn write_out(&mut self, bytes: &[u8]) {
@@ -1947,6 +2007,11 @@ impl Session {
         let mut marks = prompt_marks(&fwd).into_iter().peekable();
         let mut msgs = msgs.into_iter().peekable();
         let mut at = 0;
+        // lig's own bytes so far (erasing the popup) go out first: the shell's output may be
+        // held back, and must not carry them into a string.
+        if self.join.is_some() {
+            self.write_out(&std::mem::take(&mut w));
+        }
         loop {
             let next_msg = msgs.peek().map(|&(pos, _)| pos);
             let Some(pos) = next_msg.into_iter().chain(marks.peek().copied()).min() else { break };
@@ -1955,7 +2020,8 @@ impl Session {
             at = pos;
             if next_msg == Some(pos) {
                 let (_, m) = msgs.next().unwrap();
-                self.write_out(&std::mem::take(&mut w));
+                let out = std::mem::take(&mut w);
+                self.write_child(&out);
                 self.on_msg(m);
             } else {
                 marks.next();
@@ -1967,7 +2033,7 @@ impl Session {
             }
         }
         w.extend_from_slice(&fwd[at..]);
-        self.write_out(&w);
+        self.write_child(&w);
         if shell_queries > 0
             && let Some(r) = &mut self.resync
         {
@@ -2238,11 +2304,18 @@ impl Session {
                 if self.shell_unanswered.is_empty() {
                     self.shell_asked_at = None;
                 }
-                self.env.shell_answer = Some(std::sync::Arc::new((line, items)));
+                let mut answers: Vec<_> = self.env.shell_answers.iter().filter(|(_, a)| a.0 != line).cloned().collect();
+                answers.push((Instant::now(), std::sync::Arc::new((line, items))));
+                let drop = answers.len().saturating_sub(SHELL_ANSWERS_KEPT);
+                answers.drain(..drop);
+                self.env.shell_answers = std::sync::Arc::new(answers);
                 self.items_line.clear();
                 self.request();
             }
             Msg::Ran { status, command } => {
+                // A command can change what the shell would offer (files, folders, state).
+                self.env.shell_answers = Default::default();
+                self.shell_asked_again = None;
                 // A leading space keeps a command out, as the shells' `ignorespace` options do.
                 if (status == 0 || !self.cfg.behavior.history_success_only)
                     && !command.starts_with(' ')
@@ -2259,6 +2332,7 @@ impl Session {
             }
             Msg::Finish => {
                 crate::log("reader finished");
+                self.env.prompt_stamp = Some(Instant::now());
                 self.history_mode = false;
                 self.fish_refresh = None;
                 self.unconfirmed.clear();
@@ -2281,11 +2355,17 @@ impl Session {
             }
             Msg::Path(p) => self.env.path = Some(p),
             Msg::Cwd(c) => {
+                self.env.prompt_stamp = Some(Instant::now());
                 // Follow the shell's cwd so hosts reading ours from `/proc` inherit it.
                 if self.remote.is_none() {
                     let _ = std::env::set_current_dir(&c);
                 }
-                self.env.cwd = PathBuf::from(c);
+                let cwd = PathBuf::from(c);
+                if cwd != self.env.cwd {
+                    // The shell's answers were for the folder it was in.
+                    self.env.shell_answers = Default::default();
+                }
+                self.env.cwd = cwd;
             }
             Msg::Aliases(a) => self.env.aliases = std::sync::Arc::new(a.into_iter().collect()),
             Msg::Functions(f) => self.env.functions = std::sync::Arc::new(f),
@@ -2327,7 +2407,18 @@ impl Session {
     fn loading_wake(&self) -> Option<Instant> {
         let (line, _, since) = self.loading.as_ref()?;
         let at = *since + LOADING_DELAY;
-        (*line == self.line && Instant::now() < at).then_some(at)
+        if *line != self.line {
+            return None;
+        }
+        // Shown with its icon: wake to turn the spinner.
+        let now = Instant::now();
+        if now < at {
+            Some(at)
+        } else {
+            let spins =
+                self.cfg.ui.icons != "none" && !crate::icons::loading_overridden() && self.loading_message().is_some();
+            spins.then(|| now + crate::popup::SPINNER_STEP)
+        }
     }
 
     /// When to wake up to take down suggestions kept for an older line.
@@ -2531,6 +2622,17 @@ impl Session {
             if key == Key::ctrl('c') && self.bindings.action(&key).is_none() {
                 self.dismiss();
                 redraw = true;
+            }
+            // Esc with only the loading message on screen takes it down, as it would the popup;
+            // Enter then runs the line without waiting for its suggestions.
+            if !self.popup_open()
+                && self.loading_message().is_some()
+                && self.bindings.action(&key) == Some(Action::Dismiss)
+            {
+                self.dismiss();
+                self.dismissed_by = Some((key.clone(), Instant::now()));
+                redraw = true;
+                continue;
             }
             if !self.popup_open() {
                 if key != Key::ENTER {
@@ -2758,12 +2860,7 @@ impl Session {
         // zsh reports its buffer (inline insertions); bash's line is read after its prompt marker.
         let zsh = self.insertion_transport == InsertionTransport::Inline;
         let bash = self.insertion_transport == InsertionTransport::File && self.prompt_end.is_some();
-        if !local
-            || !(zsh || bash)
-            || !self.editing
-            || line != self.line
-            || self.shell_asked.as_deref() == Some(line.as_str())
-        {
+        if !local || !(zsh || bash) || !self.editing || line != self.line || self.shell_unanswered.contains(&line) {
             return;
         }
         self.shell_unanswered.push(line.clone());
@@ -2790,6 +2887,7 @@ impl Session {
         crate::log("asking the shell again");
         self.shell_asked_again = Some(line.clone());
         self.shell_asked = None;
+        self.shell_unanswered.retain(|asked| *asked != line);
         self.ask_shell(line.clone());
         // Not asked (no longer editing): still the line asked about, not one to ask about anew.
         self.shell_asked.get_or_insert(line);
@@ -2882,6 +2980,7 @@ impl Session {
                 },
                 kind: Kind::Command,
                 icon: Some(crate::spec::Icon::History),
+                git_status: None,
                 insert: command,
                 delete,
                 back: 0,
@@ -3224,6 +3323,7 @@ impl Session {
                 description: String::new(),
                 kind: Kind::Info,
                 icon: None,
+                git_status: None,
                 insert: String::new(),
                 delete: word,
                 back: 0,
@@ -3303,6 +3403,38 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn resume_records_name_lig_so_they_outlive_upgrades() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("lig-resume-name-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let exe = |p: &Path| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "").unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // Homebrew: the versioned binary, its `opt` link, and `bin/lig` on PATH.
+        let cellar = dir.join("Cellar/lig/1.4.8/bin/lig");
+        exe(&cellar);
+        std::fs::create_dir_all(dir.join("opt")).unwrap();
+        symlink(dir.join("Cellar/lig/1.4.8"), dir.join("opt/lig")).unwrap();
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        symlink(&cellar, dir.join("bin/lig")).unwrap();
+        let other = dir.join("other/lig");
+        exe(&other);
+        let path = |dirs: &[&str]| std::env::join_paths(dirs.iter().map(|d| dir.join(d))).unwrap();
+        let name = |p: &std::ffi::OsStr| resume_program(&cellar, Some(p)).unwrap();
+        assert_eq!(name(&path(&["empty", "bin"])), "lig");
+        // Another lig comes first on PATH: the path, through `opt`, not the version's folder.
+        assert_eq!(
+            name(&path(&["other", "bin"])),
+            dir.canonicalize().unwrap().join("opt/lig/bin/lig").to_str().unwrap()
+        );
+        assert_eq!(resume_program(&other, None).unwrap(), other.canonicalize().unwrap().to_str().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn tab_toggles_when_closed_and_navigates_when_open() {
