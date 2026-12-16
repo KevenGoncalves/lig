@@ -281,12 +281,11 @@ pub struct Behavior {
     pub program_resume: bool,
 }
 
-/// Checking for a new release of lig, when a terminal opens: only when asked for.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Update {
-    /// `"off"`: don't check; `"prompt"`: ask whether to install a new release (`[Y/n]`);
-    /// `"reminder"`: only say that one is out.
+    /// `"prompt"`: ask whether to install a new release (`[Y/n]`); `"reminder"`: only say
+    /// that one is out; `"off"`: don't check.
     pub mode: String,
     /// Days between checks; after a no, the next check asks again.
     pub days: u64,

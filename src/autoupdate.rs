@@ -1,8 +1,3 @@
-//! Checking for a new release, as oh-my-zsh does, once `update.mode` asks for it (it's `"off"`
-//! unless set): `lig shell` looks it up in the background every `update.days` days, and the next
-//! terminal that opens asks `Update now? [Y/n]` before its shell starts (or only says so, with
-//! `update.mode = "reminder"` or a package manager's lig).
-
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

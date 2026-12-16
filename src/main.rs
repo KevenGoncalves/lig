@@ -772,7 +772,6 @@ fn verify_checksum(dir: &Path, archive: &str) -> Result<()> {
         .context("the download doesn't match its checksum")
 }
 
-/// `curl` with lig's timeouts, over https only (redirects included); its output.
 fn curl(args: &[&str]) -> Result<String> {
     let out = std::process::Command::new("curl")
         .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", "60"])

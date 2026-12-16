@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""The update check (src/autoupdate.rs), once `[update] mode` turns it on: `lig shell` looks up
-the latest release in the background, and the next terminal asks `Update now? [Y/n]` before its
-shell starts. GitHub is a fake `curl` here, and the release one this test builds, so nothing
-goes over the network.
-Run after cargo build --release: python3 tests/update_pty.py."""
 import hashlib
 import json
 import os
@@ -23,7 +18,6 @@ NEW = '9.9.9'
 TARGETS = {('Linux', 'x86_64'): 'x86_64-unknown-linux-musl', ('Linux', 'aarch64'): 'aarch64-unknown-linux-musl',
            ('Darwin', 'arm64'): 'aarch64-apple-darwin', ('Darwin', 'x86_64'): 'x86_64-apple-darwin'}
 TARGET = TARGETS.get((platform.system(), platform.machine()))
-# Where the fake release's files are "hosted": lig's curl fetches over https only.
 ASSETS = 'github.invalid/download'
 CURRENT = next(line.split('"')[1] for line in (Path(BIN).parents[2] / 'Cargo.toml').read_text().splitlines()
                if line.startswith('version = '))
@@ -41,7 +35,8 @@ class UpdatePty(unittest.TestCase):
         (self.dir / 'bin').mkdir()
         self.lig = self.dir / 'bin' / 'lig'
         shutil.copy(BIN, self.lig)
-        self.state = self.dir / 'state' / 'lig' / 'update.json'
+        state = self.dir / 'Library/Application Support' if platform.system() == 'Darwin' else self.dir / 'state'
+        self.state = state / 'lig' / 'update.json'
         self.calls = self.dir / 'curl-calls'
         self.make_release()
         self.release(NEW)
@@ -66,7 +61,6 @@ echo "curl: unexpected $last" >&2; exit 1
                     'XDG_RUNTIME_DIR': str(self.dir / 'runtime'), 'XDG_STATE_HOME': str(self.dir / 'state'),
                     'XDG_CONFIG_HOME': str(self.dir / 'config')}
         self.pid = None
-        # Off unless asked for: these tests ask, but for the ones about the settings.
         self.config('[update]\nmode = "prompt"\n')
 
     def make_release(self, corrupt=False):
@@ -118,8 +112,6 @@ sleep 5
                 os.kill(self.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            # Closed before the wait: on macOS a process exits only once what it wrote to its
-            # terminal is read, and nothing reads it any more.
             os.close(self.fd)
             os.waitpid(self.pid, 0)
             self.pid = None
