@@ -84,8 +84,6 @@ enum Event {
     /// The startup reader waits for an acknowledgment before reading again.
     Output(Vec<u8>, Option<Sender<bool>>),
     Exit,
-    #[cfg(unix)]
-    Shutdown(i32),
     Resize,
     PreviewReady(u64, std::sync::Arc<crate::preview::Document>),
     /// Suggestions for `line`; `loading` names what is still being fetched; `command` is the
@@ -825,10 +823,6 @@ pub fn run(shell: PathBuf, login: bool, resume: Vec<String>, token: Option<Strin
     crate::icons::set_overrides(&cfg);
 
     let (tx, rx) = unbounded::<Event>();
-    #[cfg(unix)]
-    if cfg.preview.enabled {
-        previews::watch_shutdown(tx.clone())?;
-    }
     let startup_cursor = StartupCursor::new();
     spawn_stdin_reader(tx.clone());
     spawn_pty_reader(reader, tx.clone(), startup_cursor.is_some());
@@ -946,23 +940,18 @@ pub fn run(shell: PathBuf, login: bool, resume: Vec<String>, token: Option<Strin
         dirty_since: Instant::now(),
         last_output: Instant::now(),
     };
-    let signal = s.event_loop(&rx);
+    s.event_loop(&rx);
     s.flush_join(true);
 
     s.clear_popup();
     drop(s.preview.take());
-    #[cfg(unix)]
-    if signal.is_some() {
-        previews::terminate_shell(s.shell_pid);
-    }
     let _ = std::fs::remove_file(&s.insert_file);
     let _ = std::fs::remove_file(&s.query_file);
     if let Some(file) = &s.resume_file {
         let _ = std::fs::remove_file(file);
     }
     drop(raw);
-    let status = s.shell_pty.wait();
-    Ok(signal.map_or(status, |signal| 128 + signal))
+    Ok(s.shell_pty.wait())
 }
 
 fn spawn_stdin_reader(tx: Sender<Event>) {
@@ -1442,7 +1431,7 @@ struct Session {
 }
 
 impl Session {
-    fn event_loop(&mut self, rx: &Receiver<Event>) -> Option<i32> {
+    fn event_loop(&mut self, rx: &Receiver<Event>) {
         loop {
             let startup_wake =
                 self.startup_cursor.as_mut().map_or(StartupWake::Wait, |p| p.deadline.at(Instant::now(), || rx.len()));
@@ -1576,12 +1565,12 @@ impl Session {
                         self.render();
                         continue;
                     }
-                    Err(RecvTimeoutError::Disconnected) => return None,
+                    Err(RecvTimeoutError::Disconnected) => return,
                 }
             } else {
                 match rx.recv() {
                     Ok(ev) => ev,
-                    Err(_) => return None,
+                    Err(_) => return,
                 }
             };
             match ev {
@@ -1661,9 +1650,7 @@ impl Session {
                         }
                     }
                 }
-                Event::Exit => return None,
-                #[cfg(unix)]
-                Event::Shutdown(signal) => return Some(signal),
+                Event::Exit => return,
             }
         }
     }

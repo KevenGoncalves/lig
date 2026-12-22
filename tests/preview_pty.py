@@ -500,39 +500,6 @@ animation = "reveal"
             self.assertNotIn(b'AUTO_PREVIEW_B', term.plain(before))
         term.wait_text('AUTO_PREVIEW_B', before)
 
-    def test_sigterm_restores_mouse_and_cancels_the_backend(self):
-        term = Fish(wrapped=True, shell=ZSH, after_config='cd "$HOME"\n', lig_config="""[preview]
-enabled = true
-[preview.text]
-backend = "shell"
-script = 'touch started; (sleep 1; touch leaked) & wait'
-""")
-        status = None
-        try:
-            (term.home / 'sample-a.txt').touch()
-            (term.home / 'sample-b.txt').touch()
-            term.send('cat sample-')
-            term.wait_for(lambda: (term.home / 'started').exists() and b'\x1b[?1006h' in term.output)
-            before = len(term.output)
-            os.kill(term.pid, signal.SIGTERM)
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                term.read(.02)
-                pid, result = os.waitpid(term.pid, os.WNOHANG)
-                if pid:
-                    status = os.waitstatus_to_exitcode(result)
-                    break
-            self.assertEqual(status, 128 + signal.SIGTERM)
-            self.assertIn(b'\x1b[?1006l', term.output[before:])
-            time.sleep(1)
-            self.assertFalse((term.home / 'leaked').exists())
-        finally:
-            if status is None:
-                os.kill(term.pid, signal.SIGKILL)
-                os.waitpid(term.pid, 0)
-            os.close(term.fd)
-            term.tmp.cleanup()
-
 
 @unittest.skipUnless(ZSH and shutil.which('tmux'), 'zsh and tmux are required')
 class PreviewScreen(unittest.TestCase):

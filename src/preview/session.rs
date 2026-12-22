@@ -58,28 +58,6 @@ fn animation_frame_at(elapsed: Duration, duration_ms: u64) -> u8 {
     if duration_ms == 0 { 4 } else { (elapsed.as_millis() * 4 / u128::from(duration_ms)).min(4) as u8 }
 }
 
-#[cfg(unix)]
-pub(super) fn watch_shutdown(sender: Sender<Event>) -> std::io::Result<()> {
-    let mut signals = signal_hook::iterator::Signals::new([libc::SIGTERM, libc::SIGHUP, libc::SIGINT, libc::SIGQUIT])?;
-    std::thread::Builder::new().name("lig-preview-signals".into()).spawn(move || {
-        if let Some(signal) = signals.forever().next() {
-            let _ = sender.send(Event::Shutdown(signal));
-        }
-    })?;
-    Ok(())
-}
-
-#[cfg(unix)]
-pub(super) fn terminate_shell(pid: Option<u32>) {
-    if let Some(pid) = pid {
-        // SAFETY: Lig owns the shell child in its private PTY; the child has not been reaped.
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
-            libc::kill(pid as i32, libc::SIGKILL);
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Input {
     Toggle,
