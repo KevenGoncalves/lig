@@ -245,7 +245,7 @@ fn load(request: &Request, config: &Config, cache: &mut Cache, cancelled: &dyn F
     if !cancelled()
         && let Some(key) = key
     {
-        // A tool can show more than the file: a folder's subfolders, what Git says about it.
+        // A tool can show more than the file: a folder's subfolders, for one.
         let expires = Instant::now() + Duration::from_secs(if directory { 2 } else { 5 });
         cache.insert(key, document.clone(), Some(expires));
     }

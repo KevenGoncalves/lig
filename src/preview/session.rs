@@ -23,6 +23,8 @@ pub(super) use screen::ScreenTracking;
 /// Bound the history used to account for full-screen scrolling after a prompt begins.
 pub(super) const PROMPT_HISTORY: usize = 256;
 const REFRESH: Duration = Duration::from_millis(500);
+/// Fits the message shown until the content arrives.
+const LOADING_WIDTH: u16 = 18;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Input {
@@ -56,8 +58,8 @@ pub(super) struct State {
     preferred_columns: u16,
     wide_order: Option<layout::WideOrder>,
     selection: Option<usize>,
-    /// The suggestion whose preview was closed; another one shows its own.
-    closed: Option<(usize, PathBuf)>,
+    /// The file whose preview was closed; another one shows its own.
+    closed: Option<PathBuf>,
     request: Option<Request>,
     pending_id: u64,
     refresh_at: Option<Instant>,
@@ -129,8 +131,9 @@ impl State {
     }
 
     fn loading_wake(&self) -> Option<Instant> {
-        let since = self.loading_since?;
-        Some(since + Duration::from_millis(u64::from(self.loading_frame + 1) * 120))
+        // The spinner stops at the last frame that fits.
+        let next = self.loading_frame.checked_add(1)?;
+        Some(self.loading_since? + Duration::from_millis(u64::from(next) * 120))
     }
 
     fn reset_zoom(&mut self) {
@@ -202,7 +205,8 @@ impl State {
         }
         let icon = self.title_icon.as_ref().map_or(0, |(glyph, _)| glyph.width() + 1);
         let title = if config.show_title { self.title.width() + icon + 3 } else { 0 };
-        let width = self.doc.as_ref().map_or(16, |doc| doc.width()).max(title.min(usize::from(u16::MAX)) as u16);
+        let width =
+            self.doc.as_ref().map_or(LOADING_WIDTH, |doc| doc.width()).max(title.min(usize::from(u16::MAX)) as u16);
         Some(placement.fit_width(width))
     }
 
@@ -364,7 +368,9 @@ impl Session {
         let active = self.resync.is_none() && self.popup_open();
         if let Some(preview) = self.preview.as_mut().filter(|p| p.refresh_at.is_some_and(|at| at <= Instant::now())) {
             preview.refresh_at = None;
-            if active && let (Some(worker), Some(request)) = (&preview.worker, &preview.request) {
+            if !active {
+                preview.refresh_at = Some(Instant::now() + REFRESH);
+            } else if let (Some(worker), Some(request)) = (&preview.worker, &preview.request) {
                 preview.pending_id = worker.request(request.clone());
             }
         }
@@ -420,7 +426,7 @@ impl Session {
                     return false;
                 };
                 let Some(path) = target::file_from_candidate(&self.line, item, &preview.cwd) else { return false };
-                let current = Some((self.selected, path));
+                let current = Some(path);
                 let open = preview.closed != current;
                 if !open && action == Input::Close {
                     return false;
@@ -536,7 +542,6 @@ impl Session {
             preview.closed = None;
             return PreviewLayout::Hidden;
         };
-        let key = (self.selected, path.clone());
         let config = &self.cfg.preview;
         let mut request =
             Request { path, cwd: preview.cwd.clone(), search_path: self.env.path.clone(), viewport: (0, 0) };
@@ -546,7 +551,7 @@ impl Session {
         let (glyph, color) =
             crate::icons::glyph(item.kind, item.icon, &item.label, crate::icons::use_nerd(&self.cfg.ui.icons));
         preview.title_icon = (self.cfg.ui.icons != "none").then(|| (glyph.to_owned(), color));
-        if preview.closed.as_ref() == Some(&key) {
+        if preview.closed.as_ref() == Some(&request.path) {
             preview.cancel();
             return PreviewLayout::Hidden;
         }
@@ -571,7 +576,7 @@ impl Session {
                     return PreviewLayout::Scroll(rows);
                 }
                 layout::Wide::Hidden => {
-                    preview.placement = None;
+                    preview.cancel();
                     return PreviewLayout::Hidden;
                 }
             }
@@ -584,7 +589,7 @@ impl Session {
             ui.descriptions = false;
             let preferred = if same_source { preview.preferred_columns } else { 0 };
             let Some((mut menu, position, width)) = side_menu(ui, size.1, preferred, layout_menu) else {
-                preview.placement = None;
+                preview.cancel();
                 return PreviewLayout::Hidden;
             };
             let above = prompt.start.saturating_sub(known_from);

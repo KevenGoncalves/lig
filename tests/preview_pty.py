@@ -225,6 +225,24 @@ close = "f7"
         term.send(b'\t')
         term.wait_text('ALWAYS_SELECTED_B', before)
 
+    def test_closed_preview_stays_closed_while_typing_the_same_name(self):
+        term = self.shell('[preview]\nenabled = true\n')
+        (term.home / 'sample-a.txt').write_text('FIRST_CONTENT')
+        (term.home / 'sample-b.txt').write_text('SECOND_CONTENT')
+        before = len(term.output)
+        term.send('cat sample-')
+        term.wait_text('FIRST_CONTENT', before)
+        term.send(b'\t')
+        term.wait_text('SECOND_CONTENT', before)
+        before = len(term.output)
+        term.send(b'\x1bp')
+        term.wait_for(lambda: b'\x1b[?1006l' in term.output[before:])
+        before = len(term.output)
+        term.send('b')
+        term.wait_popup('sample-b.txt', before)
+        term.read(0.7)
+        self.assertNotIn(b'SECOND_CONTENT', term.plain(before))
+
     def test_title_uses_the_custom_icon(self):
         term = self.shell('''[ui]
 icons = "unicode"
