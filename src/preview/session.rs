@@ -712,7 +712,7 @@ impl Session {
         (top..=row).all(|row| !screen.row_wrapped(row) && (cols >= old_cols || !clipped(row))).then_some(top)
     }
 
-    pub(super) fn preview_resizing(&mut self, _size: (u16, u16)) {
+    pub(super) fn preview_resizing(&mut self) {
         let Some(preview) = self.preview.as_mut() else { return };
         let mut bytes = vec![];
         preview.set_mouse(false, self.parser.screen(), &mut bytes);

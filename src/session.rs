@@ -853,9 +853,9 @@ pub fn run(shell: PathBuf, login: bool, resume: Vec<String>, token: Option<Strin
         insert_file,
         query_file,
         fish_sequence: 0,
+        unknown_rows: 0,
         startup_cursor,
         cursor_input: CursorInput::default(),
-        unknown_rows: 0,
         insertion_transport: InsertionTransport::for_shell(&shell),
         fish_shell: shell_name(&shell) == "fish" || is_powershell(&shell),
         report_key: is_powershell(&shell),
@@ -1284,9 +1284,10 @@ impl FishRefresh {
 struct Session {
     query_file: PathBuf,
     fish_sequence: u64,
+    /// Rows above the startup cursor are absent from the screen model.
+    unknown_rows: u16,
     startup_cursor: Option<StartupCursor>,
     cursor_input: CursorInput,
-    unknown_rows: u16,
     insertion_transport: InsertionTransport,
     /// The shell reports its line when asked, as fish does; PowerShell speaks the same
     /// protocol (see shell/lig.ps1).
@@ -1782,6 +1783,10 @@ impl Session {
         {
             probe.replay = None;
         }
+        self.process_screen(bytes);
+    }
+
+    fn process_screen(&mut self, bytes: &[u8]) {
         if let Some(preview) = &mut self.preview {
             preview.screen.process(&mut self.parser, &mut self.unknown_rows, bytes);
         } else {
@@ -2743,10 +2748,8 @@ impl Session {
                 }
                 Some(Action::Prev) => {
                     self.navigated = true;
-                    if self.items.len() > 1 {
-                        self.selected = (self.selected + self.items.len() - 1) % self.items.len();
-                        self.preview_selection_changed();
-                    }
+                    self.selected = (self.selected + self.items.len() - 1) % self.items.len();
+                    self.preview_selection_changed();
                     redraw = true;
                 }
                 Some(Action::History | Action::FolderHistory) => {
@@ -3153,7 +3156,7 @@ impl Session {
     /// its content went (see [`Resync`]).
     fn on_resize(&mut self) {
         let Some((rows, cols)) = term::size() else { return };
-        self.preview_resizing((rows, cols));
+        self.preview_resizing();
         self.shell_pty.resize(rows, cols, term::pixels());
         if let Some(probe) = &mut self.startup_cursor {
             // Its reply is for the old geometry. Keep owning and consume it
@@ -3279,12 +3282,10 @@ impl Session {
         self.drawn = self.drawn.and_then(|rect| shifted(rect, shift, rows));
         self.shown = self.shown.and_then(|rect| shifted(rect, shift, rows));
         if shift < 0 || cols != old_cols || r.image {
+            // Rows above came back from the terminal's scrollback, were rewrapped, or hold an
+            // image (which hides a popup drawn there): unknown now (`known_from` keeps this to
+            // the rows above the cursor).
             self.unknown_rows = u16::MAX;
-            // Bound a resize before more output moves the cursor. After an image, the
-            // reported cursor can still be on its last occupied row, so wait for the prompt.
-            if !r.image {
-                self.known_from();
-            }
         }
         self.mark_dirty();
         if !r.held.is_empty() {
@@ -3335,7 +3336,7 @@ impl Session {
         self.begin_sync(out);
         let bytes = format!("\x1b[{rows};1H{}\x1b[{};{}H", "\n".repeat(usize::from(scroll)), row + 1 - scroll, col + 1);
         out.extend_from_slice(bytes.as_bytes());
-        self.process_child_screen(bytes.as_bytes());
+        self.process_screen(bytes.as_bytes());
         if let Some(prompt) = &mut self.prompt_end {
             prompt.row = prompt.row.saturating_sub(scroll);
         }
@@ -3420,6 +3421,8 @@ impl Session {
         let is_message = message.is_some();
         let shown: Vec<Suggestion> = if fresh || keep { self.items.clone() } else { message.into_iter().collect() };
         let mut layout = self.popup_layout(&shown);
+        // Also counts the known rows when there is no popup to place.
+        self.known_from();
         let wide = self.layout_preview(&mut w, &mut layout, &shown, fresh && !is_message);
         if !self.has_preview_layout()
             && let Some(l) = &layout
