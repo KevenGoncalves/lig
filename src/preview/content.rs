@@ -220,13 +220,12 @@ fn rgb(r: u16, g: u16, b: u16) -> Option<Color> {
     Some(Color::Rgb(byte(r)?, byte(g)?, byte(b)?))
 }
 
-pub fn external(raw: &[u8], max_lines: usize, colors: bool) -> Option<Text> {
+pub fn external(raw: &str, max_lines: usize, colors: bool) -> Option<Text> {
     let mut performer = Ansi { text: TextBuilder::new(max_lines), style: Style::default(), colors };
     let mut parser = vte::Parser::<1024>::new();
     // VTE consumes CSI/OSC/DCS. APC, PM and SOS are also ignored by its state machine.
     // Only printable text, newlines, tabs and the SGR subset above reach the document.
-    let input = String::from_utf8_lossy(raw);
-    for chunk in input.as_bytes().chunks(4096) {
+    for chunk in raw.as_bytes().chunks(4096) {
         parser.advance(&mut performer, chunk);
         if performer.text.full() {
             break;
@@ -257,7 +256,7 @@ mod tests {
 
     #[test]
     fn ansi_keeps_only_text_and_supported_styles() {
-        let bytes = b"A\x1b[1;38:2::1:2:3mB\x1b[999;999H\x1b]52;c;secret\x07\x1b_Gbad\x1b\\\x1bPbad\x1b\\\x1b[mC";
+        let bytes = "A\x1b[1;38:2::1:2:3mB\x1b[999;999H\x1b]52;c;secret\x07\x1b_Gbad\x1b\\\x1bPbad\x1b\\\x1b[mC";
         let text = external(bytes, 2, true).unwrap();
         let line = &text.lines[0];
         assert_eq!(line.iter().map(|span| span.text.as_str()).collect::<String>(), "ABC");
@@ -265,7 +264,7 @@ mod tests {
         assert!(line[1].style.bold);
         assert_eq!(line[2].style, Style::default());
         assert_eq!(external(bytes, 2, false).unwrap().lines[0].len(), 1);
-        assert!(external(b" \x1b[31m\n", 2, true).is_none());
+        assert!(external(" \x1b[31m\n", 2, true).is_none());
     }
 
     #[test]

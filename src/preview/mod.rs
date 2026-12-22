@@ -1,11 +1,11 @@
 //! Asynchronous file previews. Only the session adapter knows about completion state.
 pub(crate) mod config;
 mod content;
-mod external;
 pub(crate) mod layout;
 pub(crate) mod menu;
 pub(crate) mod mouse;
 mod plain;
+mod provider;
 pub(crate) mod render;
 pub(crate) mod target;
 
@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crossbeam_channel::{Receiver, Sender};
 
 pub use config::Config;
-use config::{Output, Provider};
+use config::Provider;
 use content::Text;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,7 +227,7 @@ fn load(request: &Request, config: &Config, cache: &mut Cache, cancelled: &dyn F
             Some(rule) => rule,
             None => (extension.as_str(), if directory { &config.directory } else { &config.text }),
         };
-        run(request, provider, extension, config, cancelled).unwrap_or_else(|e| {
+        provider::run(request, provider, extension, config, cancelled).unwrap_or_else(|e| {
             if cancelled() {
                 return plain::message("");
             }
@@ -250,28 +250,6 @@ fn load(request: &Request, config: &Config, cache: &mut Cache, cancelled: &dyn F
         cache.insert(key, document.clone(), Some(expires));
     }
     document
-}
-
-fn run(
-    request: &Request,
-    provider: &Provider,
-    extension: &str,
-    config: &Config,
-    cancelled: &dyn Fn() -> bool,
-) -> anyhow::Result<Text> {
-    let args = external::Arguments {
-        file: &request.path,
-        cwd: &request.cwd,
-        search_path: request.search_path.as_deref(),
-        width: request.viewport.0,
-        height: request.viewport.1,
-        extension,
-        max_lines: provider.max_lines,
-    };
-    let command = external::command(provider, &args)?;
-    let bytes = external::run(command, None, config.max_bytes, Duration::from_millis(config.timeout_ms), cancelled)?;
-    content::external(&bytes, provider.max_lines, provider.output == Output::Ansi)
-        .ok_or_else(|| anyhow::anyhow!("no output"))
 }
 
 #[cfg(test)]

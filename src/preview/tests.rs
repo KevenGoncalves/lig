@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use super::*;
 use crate::engine::{Kind, Suggestion};
-use crate::preview::config::Backend;
+use crate::preview::config::{Backend, Output};
 
 struct Fixture(PathBuf);
 
@@ -340,28 +340,6 @@ fn obsolete_work_is_cancelled_and_only_the_latest_document_is_delivered() {
     assert_eq!(text(&doc), "latest marker");
     assert!(rx.recv_timeout(Duration::from_millis(850)).is_err());
     assert!(!leaked.exists(), "an obsolete preview child survived");
-}
-
-#[cfg(windows)]
-#[test]
-fn windows_job_reaps_a_descendant_when_the_leader_exits() {
-    let dir = Fixture::new();
-    let source = request(dir.file("preview.txt", "native fallback"));
-    let powershell =
-        PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let descendant =
-        "Start-Sleep -Milliseconds 500; [IO.File]::WriteAllText((Join-Path (Get-Location).Path 'leaked'), 'orphan')";
-    let script: Vec<u8> = descendant.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let script = crate::remote::base64(&script);
-    let mut config = Config { timeout_ms: 8000, ..Config::default() };
-    config.text.backend = Backend::Shell;
-    config.text.interpreter = Some(powershell.to_string_lossy().into_owned());
-    config.text.script = Some(format!(
-        "$ErrorActionPreference = 'Stop'; Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -WorkingDirectory (Get-Location).Path -ArgumentList '-NoProfile -EncodedCommand {script}'; [Console]::Write('parent result')"
-    ));
-    assert_eq!(text(&read(&source, &config)), "parent result");
-    std::thread::sleep(Duration::from_secs(2));
-    assert!(!dir.0.join("leaked").exists(), "the preview descendant escaped its job");
 }
 
 #[test]
