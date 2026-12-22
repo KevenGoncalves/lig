@@ -1,24 +1,17 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::keys::Key;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Backend {
-    #[default]
-    Native,
+    /// Runs `command`, without a shell.
     Command,
+    /// Runs `script` with `interpreter`.
     Shell,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Fallback {
-    #[default]
-    Native,
-    Metadata,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -29,9 +22,11 @@ pub enum Output {
     Ansi,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Engine {
+const MAX_LINES: usize = 500;
+
+/// The external tool that shows a kind of file.
+#[derive(Debug, Clone, Serialize)]
+pub struct Provider {
     pub backend: Backend,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
@@ -41,28 +36,131 @@ pub struct Engine {
     pub script: Option<String>,
     pub output: Output,
     pub max_lines: usize,
-    #[serde(rename = "fallback", skip_serializing)]
-    pub(super) _fallback: Option<Fallback>,
-    #[serde(rename = "line_numbers", skip_serializing)]
-    pub(super) _line_numbers: Option<bool>,
-    #[serde(rename = "syntax_highlighting", skip_serializing)]
-    pub(super) _syntax_highlighting: Option<bool>,
 }
 
-impl Default for Engine {
-    fn default() -> Self {
+impl Provider {
+    fn command(words: &[&str]) -> Self {
         Self {
-            backend: Backend::default(),
-            command: Vec::new(),
+            backend: Backend::Command,
+            command: words.iter().map(|word| (*word).to_owned()).collect(),
             interpreter: None,
             script: None,
-            output: Output::default(),
-            max_lines: 200,
-            _fallback: None,
-            _line_numbers: None,
-            _syntax_highlighting: None,
+            output: Output::Ansi,
+            max_lines: MAX_LINES,
         }
     }
+
+    fn text() -> Self {
+        if cfg!(windows) {
+            let lines = "--line-range=:{max_lines}";
+            let options = ["--color=always", "--style=numbers", "--paging=never", "--wrap=never", lines];
+            return Self::command(&[&["bat"], &options[..], &["--", "{file}"]].concat());
+        }
+        // Debian and Ubuntu install bat as `batcat`.
+        let script = r#"
+bat=$(command -v bat || command -v batcat) || exit 1
+exec "$bat" --color=always --style=numbers --paging=never --wrap=never --line-range=":$LIG_PREVIEW_MAX_LINES" -- "$LIG_PREVIEW_FILE"
+"#;
+        Self {
+            backend: Backend::Shell,
+            interpreter: Some("sh".into()),
+            script: Some(script.trim_start().into()),
+            ..Self::command(&[])
+        }
+    }
+
+    fn directory() -> Self {
+        Self::command(&[
+            "eza",
+            "--color=always",
+            "--icons=always",
+            "--group-directories-first",
+            "--git-ignore",
+            "--ignore-glob=.git",
+            "--tree",
+            "--level=3",
+            "--all",
+            "--",
+            "{file}",
+        ])
+    }
+}
+
+/// A provider as the user writes it.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Table {
+    backend: Option<Backend>,
+    command: Option<Vec<String>>,
+    interpreter: Option<String>,
+    script: Option<String>,
+    output: Option<Output>,
+    max_lines: Option<usize>,
+}
+
+impl Table {
+    /// Without a `backend`, the options apply to the `default` provider.
+    fn over(self, default: Option<Provider>) -> Result<Provider, String> {
+        let mut provider = match (self.backend, default) {
+            (Some(Backend::Command), _) => {
+                let command = self.command.unwrap_or_default();
+                if command.first().is_none_or(|program| program.trim().is_empty()) {
+                    return Err("backend = \"command\" needs a command".into());
+                }
+                if self.script.is_some() || self.interpreter.is_some() {
+                    return Err("script and interpreter need backend = \"shell\"".into());
+                }
+                Provider { command, ..Provider::command(&[]) }
+            }
+            (Some(Backend::Shell), _) => {
+                let Some(script) = self.script.filter(|script| !script.trim().is_empty()) else {
+                    return Err("backend = \"shell\" needs a script".into());
+                };
+                if self.command.is_some() {
+                    return Err("command needs backend = \"command\"".into());
+                }
+                if self.interpreter.as_ref().is_some_and(|program| program.trim().is_empty()) {
+                    return Err("interpreter is empty".into());
+                }
+                Provider {
+                    backend: Backend::Shell,
+                    interpreter: self.interpreter,
+                    script: Some(script),
+                    ..Provider::command(&[])
+                }
+            }
+            (None, Some(default)) if self.command.is_none() && self.script.is_none() && self.interpreter.is_none() => {
+                default
+            }
+            _ => return Err("backend must be \"command\" or \"shell\"".into()),
+        };
+        provider.output = self.output.unwrap_or(provider.output);
+        provider.max_lines = self.max_lines.unwrap_or(provider.max_lines);
+        if !(1..=4096).contains(&provider.max_lines) {
+            return Err("max_lines must be 1–4096".into());
+        }
+        Ok(provider)
+    }
+}
+
+fn text<'de, D: Deserializer<'de>>(table: D) -> Result<Provider, D::Error> {
+    Table::deserialize(table)?.over(Some(Provider::text())).map_err(D::Error::custom)
+}
+
+fn directory<'de, D: Deserializer<'de>>(table: D) -> Result<Provider, D::Error> {
+    Table::deserialize(table)?.over(Some(Provider::directory())).map_err(D::Error::custom)
+}
+
+fn rules<'de, D: Deserializer<'de>>(tables: D) -> Result<BTreeMap<String, Provider>, D::Error> {
+    let mut rules = BTreeMap::new();
+    for (name, table) in BTreeMap::<String, Table>::deserialize(tables)? {
+        let provider = table.over(None).map_err(|e| D::Error::custom(format!("preview.rules.{name}: {e}")))?;
+        let extension = name.trim_start_matches('.').to_lowercase();
+        if extension.is_empty() || extension.contains(['/', '\\']) || rules.insert(extension, provider).is_some() {
+            return Err(D::Error::custom(format!("invalid or duplicate preview extension rule {name:?}")));
+        }
+    }
+    Ok(rules)
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -104,22 +202,20 @@ pub struct Config {
     pub max_height: u16,
     pub adaptive_size: bool,
     pub scroll_step: usize,
+    /// Output past this many bytes is left out.
     pub max_bytes: usize,
     pub timeout_ms: u64,
     pub cache_entries: usize,
-    #[serde(rename = "preserve_completion", skip_serializing)]
-    pub(super) legacy_preserve_completion: bool,
     pub mouse: bool,
     pub show_title: bool,
-    #[serde(rename = "show_controls", skip_serializing)]
-    pub(super) legacy_show_controls: bool,
     pub keys: Keys,
-    pub text: Engine,
-    pub image: Engine,
-    pub archive: Engine,
-    pub media: Engine,
-    pub directory: Engine,
-    pub rules: BTreeMap<String, Engine>,
+    #[serde(deserialize_with = "text")]
+    pub text: Provider,
+    #[serde(deserialize_with = "directory")]
+    pub directory: Provider,
+    /// Providers by file extension, over `text`.
+    #[serde(deserialize_with = "rules", skip_serializing_if = "BTreeMap::is_empty")]
+    pub rules: BTreeMap<String, Provider>,
 }
 
 impl Default for Config {
@@ -133,16 +229,11 @@ impl Default for Config {
             max_bytes: 262_144,
             timeout_ms: 2000,
             cache_entries: 16,
-            legacy_preserve_completion: true,
             mouse: true,
             show_title: true,
-            legacy_show_controls: true,
             keys: Keys::default(),
-            text: Engine::default(),
-            image: Engine::default(),
-            archive: Engine::default(),
-            media: Engine::default(),
-            directory: Engine::default(),
+            text: Provider::text(),
+            directory: Provider::directory(),
             rules: BTreeMap::new(),
         }
     }
@@ -161,18 +252,6 @@ impl Config {
         }
         if !(1..=128).contains(&self.scroll_step) {
             return Err("preview.scroll_step must be 1–128".into());
-        }
-        for (name, engine) in [
-            ("text", &self.text),
-            ("image", &self.image),
-            ("archive", &self.archive),
-            ("media", &self.media),
-            ("directory", &self.directory),
-        ] {
-            validate_engine(name, engine)?;
-        }
-        for (ext, engine) in &self.rules {
-            validate_engine(&format!("rules.{ext}"), engine)?;
         }
         let mut keys = Vec::new();
         for (name, binding) in [
@@ -201,44 +280,6 @@ impl Config {
             let taken = Key::parse_name(DEFAULT_ZOOM_KEY).is_some_and(|key| keys.contains(&key));
             self.keys.zoom = Some(if taken { String::new() } else { DEFAULT_ZOOM_KEY.into() });
         }
-        let mut rules = BTreeMap::new();
-        for (name, engine) in std::mem::take(&mut self.rules) {
-            let ext = name.trim_start_matches('.').to_lowercase();
-            if ext.is_empty() || ext.contains(['/', '\\']) || rules.insert(ext, engine).is_some() {
-                return Err(format!("invalid or duplicate preview extension rule {name:?}"));
-            }
-        }
-        self.rules = rules;
-        for (name, engine) in [
-            ("text", &self.text),
-            ("image", &self.image),
-            ("archive", &self.archive),
-            ("media", &self.media),
-            ("directory", &self.directory),
-        ]
-        .into_iter()
-        .chain(self.rules.iter().map(|(name, engine)| (name.as_str(), engine)))
-        {
-            match engine.backend {
-                Backend::Command if engine.command.first().is_none_or(|exe| exe.trim().is_empty()) => {
-                    return Err(format!("preview backend {name:?} requires a nonempty command array"));
-                }
-                Backend::Shell
-                    if engine.script.as_ref().is_none_or(|script| script.trim().is_empty())
-                        || engine.interpreter.as_ref().is_some_and(|exe| exe.trim().is_empty()) =>
-                {
-                    return Err(format!("preview backend {name:?} requires a script and a valid interpreter"));
-                }
-                _ => {}
-            }
-        }
         Ok(())
     }
-}
-
-fn validate_engine(name: &str, engine: &Engine) -> Result<(), String> {
-    if !(1..=4096).contains(&engine.max_lines) {
-        return Err(format!("preview.{name}.max_lines must be 1–4096"));
-    }
-    Ok(())
 }

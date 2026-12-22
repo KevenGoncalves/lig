@@ -1,25 +1,16 @@
 #!/usr/bin/env python3
 """Filesystem previews through Lig's real Zsh PTY and a private tmux screen."""
 
-import base64
-import fcntl
-import io
 import json
 import os
 import re
 import shlex
 import shutil
 import signal
-import struct
 import subprocess
-import tarfile
 import tempfile
-import termios
 import time
-import tomllib
 import unittest
-import zipfile
-import zlib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,24 +20,13 @@ ZSH = os.environ.get('LIG_TEST_ZSH') or shutil.which('zsh')
 MARKS = [f'ROW_{n:02d}' for n in range(1, 31)]
 
 
-def png(width=4, height=4, pixels=None):
-    def chunk(kind, data):
-        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
-    if pixels is None:
-        pixels = b'\xff\x00\x99' * (width * height)
-    stride = width * 3
-    rows = b''.join(b'\0' + pixels[i:i + stride] for i in range(0, len(pixels), stride))
-    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
-            + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
-
-
 def wait_pattern(term, pattern, start):
     term.wait_for(lambda: re.search(pattern, term.output[start:]))
     return re.search(pattern, term.output[start:])
 
 
 def with_external_providers(config):
-    # Exercise the pane with explicit external tools rather than native renderers.
+    # Exercise the pane with explicit external tools rather than lig's plain view.
     if not re.search(r'(?m)^\[preview\.text\]\s*$', config):
         config += r"""
 [preview.text]
@@ -71,55 +51,6 @@ class PreviewPTY(unittest.TestCase):
                         terminal_type=terminal_type)
         self.addCleanup(lambda: self.assertEqual(term.close(17), 17))
         return term
-
-    @unittest.skipUnless(shutil.which('7zz') or shutil.which('7z'), '7-Zip is required')
-    def test_archive_preview_shows_summary_and_paths(self):
-        generated = subprocess.run([BIN, 'config', 'default'], check=True, capture_output=True, text=True).stdout
-        generated = re.sub(r'(?m)^enabled = false$', 'enabled = true', generated, count=1)
-        generated = re.sub(r'(?m)^min_height = \d+$', 'min_height = 15', generated, count=1)
-        generated = re.sub(r'(?m)^adaptive_size = true$', 'adaptive_size = false', generated, count=1)
-        term = self.shell(generated)
-        with zipfile.ZipFile(term.home / 'bundle-a.zip', 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr('dir/sub/file.txt', 'hello ' * 100)
-            archive.writestr('dir/other.txt', 'other ' * 100)
-        script = tomllib.loads(generated)['preview']['archive']['script']
-        env = dict(os.environ, LIG_PREVIEW_FILE=str(term.home / 'bundle-a.zip'))
-        output = subprocess.run(['sh', '-c', script], env=env, check=True, capture_output=True, text=True).stdout
-        tool = shutil.which('7zz') or shutil.which('7z')
-        raw = subprocess.run([tool, 'l', '-bd', '-p-', '--', env['LIG_PREVIEW_FILE']],
-                             check=True, capture_output=True, text=True).stdout
-        expected = raw[raw.index('Path = '):].splitlines()
-        expected[0] = 'Path = bundle-a.zip'
-        self.assertEqual(output, '\n'.join(expected).rstrip('\n') + '\n')
-        self.assertTrue(output.startswith('Path = bundle-a.zip\n'))
-        self.assertIn('Compressed  Name', output)
-        self.assertNotIn('Scanning the drive', output)
-        self.assertIn('dir/sub/file.txt', output)
-        self.assertIn('600', output)
-        start = len(term.output)
-        term.send('cat bundle-')
-        term.wait_text('Type = zip', start)
-
-    @unittest.skipUnless(shutil.which('7zz') or shutil.which('7z'), '7-Zip is required')
-    def test_compressed_tar_preview_shows_outer_member(self):
-        generated = subprocess.run([BIN, 'config', 'default'], check=True, capture_output=True, text=True).stdout
-        generated = re.sub(r'(?m)^enabled = false$', 'enabled = true', generated, count=1)
-        generated = re.sub(r'(?m)^min_height = \d+$', 'min_height = 15', generated, count=1)
-        generated = re.sub(r'(?m)^adaptive_size = true$', 'adaptive_size = false', generated, count=1)
-        term = self.shell(generated)
-        with tarfile.open(term.home / 'bundle-a.tar.gz', 'w:gz') as archive:
-            data = b'tar member data'
-            entry = tarfile.TarInfo('folder/nested/data.txt')
-            entry.size = len(data)
-            archive.addfile(entry, io.BytesIO(data))
-        script = tomllib.loads(generated)['preview']['archive']['script']
-        env = dict(os.environ, LIG_PREVIEW_FILE=str(term.home / 'bundle-a.tar.gz'))
-        output = subprocess.run(['sh', '-c', script], env=env, check=True, capture_output=True, text=True).stdout
-        self.assertIn('bundle-a.tar', output)
-        self.assertNotIn('data.txt', output)
-        start = len(term.output)
-        term.send('cat bundle-')
-        term.wait_text('Type = gzip', start)
 
     def test_disabled_preserves_popup_and_does_not_execute_backend(self):
         term = self.shell(
@@ -159,19 +90,21 @@ script = 'for path in "$LIG_PREVIEW_FILE"/nested/*; do printf "%s\\n" "${path##*
         self.assertEqual(root.stat().st_mtime_ns, stamp)
         term.wait_text('new-marker', start)
 
-    def test_failed_external_provider_does_not_render_file_natively(self):
-        term = self.shell('''[preview]
-enabled = true
-[preview.text]
-backend = "shell"
-script = 'exit 1'
-fallback = "native"
-''')
-        (term.home / 'sample-a.txt').write_text('MUST_NOT_RENDER_NATIVELY')
+    def test_files_and_folders_are_shown_without_any_tool(self):
+        with patch.dict(os.environ, {'PATH': '/lig-test-no-tools'}):
+            term = Fish(wrapped=True, shell=ZSH, after_config=f'cd "$HOME"\nPATH={shlex.quote(str(BIN.parent))}\n',
+                        lig_config='[preview]\nenabled = true\n')
+        self.addCleanup(lambda: self.assertEqual(term.close(17), 17))
+        (term.home / 'pick-a.txt').write_text('PLAIN_ONE\nPLAIN_TWO\n')
+        folder = term.home / 'pick-b'
+        (folder / 'INNER_FOLDER').mkdir(parents=True)
+        (folder / 'inner.txt').touch()
         start = len(term.output)
-        term.send('cat sample-')
-        term.wait_text('External preview unavailable', start)
-        self.assertNotIn(b'MUST_NOT_RENDER_NATIVELY', term.plain(start))
+        term.send('cat pick-')
+        term.wait_text('INNER_FOLDER/', start)
+        term.wait_text('inner.txt', start)
+        term.send(b'\t')
+        term.wait_text(' 2 PLAIN_TWO', start)
 
     def test_inline_scroll_selection_toggle_and_mouse_restore(self):
         term = self.shell(
@@ -207,26 +140,26 @@ min_height = 8
         term.send(b'\r')
         self.assertEqual(term.buffer(), 'cat sample-b.txt')
 
-    def test_media_category_and_extension_overrides(self):
+    def test_extension_rules_replace_the_text_provider(self):
         term = self.shell(
             """[preview]
 enabled = true
-[preview.media]
+[preview.text]
 backend = "command"
-command = ["printf", "MEDIA_CATEGORY"]
+command = ["printf", "TEXT_PROVIDER"]
 [preview.rules.mp4]
 backend = "command"
-command = ["printf", "MEDIA_EXTENSION"]
+command = ["printf", "MP4_PROVIDER"]
 """
         )
-        (term.home / 'media-a.flac').write_bytes(b'fLaC')
+        (term.home / 'media-a.flac').touch()
         (term.home / 'media-b.mp4').write_bytes(b'\0\0\0\x18ftypisom')
         before = len(term.output)
         term.send('cat media-')
-        term.wait_text('MEDIA_CATEGORY', before)
+        term.wait_text('TEXT_PROVIDER', before)
         before = len(term.output)
         term.send(b'\t')
-        term.wait_text('MEDIA_EXTENSION', before)
+        term.wait_text('MP4_PROVIDER', before)
 
     def test_configured_command_and_shell_use_real_viewport(self):
         term = self.shell(
@@ -422,16 +355,16 @@ adaptive_size = false
         self.wait(lambda s: self.frame(s, None) and self.frame(s) is None and 'MUST_RESTORE_A' not in s)
 
     def test_alt_z_does_not_shrink_a_compact_preview(self):
-        (self.home / 'pack-a.zip').write_bytes(b'PK\x03\x04')
+        (self.home / 'pack-a').mkdir()
         self.start_popup("""[preview]
 enabled = true
 max_height = 2
-[preview.archive]
+[preview.directory]
 backend = "shell"
-script = "printf 'member.txt archive fixture'"
-""", command='cat pack-')
-        screen = self.wait(lambda s: self.frame(s, 'pack-a.zip') and 'member.txt' in s)
-        compact = self.frame(screen, 'pack-a.zip')
+script = "printf 'member.txt folder fixture'"
+""", command='cd pack-')
+        screen = self.wait(lambda s: self.frame(s, 'pack-a') and 'member.txt' in s)
+        compact = self.frame(screen, 'pack-a')
         self.assertGreater(compact[2], 2)
 
         def renders():
@@ -440,44 +373,44 @@ script = "printf 'member.txt archive fixture'"
         before = renders()
         self.tmux('send-keys', '-t', 'test:0.0', 'M-z')
         after = self.wait(lambda _: renders() > before)
-        self.assertEqual(self.frame(after, 'pack-a.zip'), compact)
+        self.assertEqual(self.frame(after, 'pack-a'), compact)
 
     def test_alt_z_clamps_inline_height_and_passes_it_to_the_backend(self):
-        (self.home / 'pick-a.webm').write_bytes(b'\x1a\x45\xdf\xa3')
+        (self.home / 'wide-folder').mkdir()
         self.start_popup(r"""[preview]
 enabled = true
 min_height = 4
-[preview.media]
+[preview.directory]
 backend = "shell"
 script = 'printf "CONTENT_HEIGHT_%s\n" "$LIG_PREVIEW_HEIGHT"'
-""", rows=14, command='cat pick-a.web')
-        self.wait(lambda s: self.frame(s, 'pick-a.webm') and 'CONTENT_HEIGHT_' in s)
+""", rows=14, command='cd wide-')
+        self.wait(lambda s: self.frame(s, 'wide-folder') and 'CONTENT_HEIGHT_' in s)
         position = self.terminal_position()
         self.tmux('send-keys', '-t', 'test:0.0', 'M-z')
-        screen = self.wait(lambda s: (pane := self.frame(s, 'pick-a.webm')) and pane[2] == 12
+        screen = self.wait(lambda s: (pane := self.frame(s, 'wide-folder')) and pane[2] == 12
                            and 'CONTENT_HEIGHT_10' in s)
-        self.assertGreater(self.frame(screen, 'pick-a.webm')[1], 0)
+        self.assertGreater(self.frame(screen, 'wide-folder')[1], 0)
         self.assertEqual(self.terminal_position(), position)
 
     def test_alt_z_keeps_height_when_backend_changes_its_line_count(self):
-        (self.home / 'pick-a.webm').write_bytes(b'\x1a\x45\xdf\xa3')
+        (self.home / 'wide-folder').mkdir()
         self.start_popup(r"""[preview]
 enabled = true
 adaptive_size = false
 min_height = 10
 max_height = 6
-[preview.media]
+[preview.directory]
 backend = "shell"
 script = "if [ \"$LIG_PREVIEW_HEIGHT\" -ge 8 ]; then printf SINGLE; else printf 'TRIPLE_1\\nTRIPLE_2\\nTRIPLE_3'; fi"
-""", command='cat pick-a.web')
-        self.wait(lambda s: 'SINGLE' in s and self.frame(s, 'pick-a.webm'))
+""", command='cd wide-')
+        self.wait(lambda s: 'SINGLE' in s and self.frame(s, 'wide-folder'))
         self.tmux('send-keys', '-t', 'test:0.0', 'M-z')
-        self.wait(lambda s: 'TRIPLE_3' in s and self.frame(s, 'pick-a.webm'))
+        self.wait(lambda s: 'TRIPLE_3' in s and self.frame(s, 'wide-folder'))
         for _ in range(5):
             time.sleep(.04)
             screen = self.screen()
             self.assertIn('TRIPLE_3', screen)
-            self.assertEqual(self.frame(screen, 'pick-a.webm')[2], 6)
+            self.assertEqual(self.frame(screen, 'wide-folder')[2], 6)
 
     def test_inline_trades_menu_width_for_long_text_only_as_needed(self):
         (self.home / 'pick-a.txt').write_text('LONG_LINE_' + 'x' * 90 + '\n')
@@ -564,7 +497,8 @@ adaptive_size = false
         self.assertEqual(output_rows(), original)
 
     def test_full_width_zoom_keeps_icons_and_survives_candidate_changes(self):
-        (self.home / 'pick-c.png').write_bytes(png())
+        (self.home / 'pick-c').mkdir()
+        (self.home / 'pick-c/FOLDER_CONTENT.txt').touch()
         self.start_popup("""[ui]
 icons = "unicode"
 density = "compact"
@@ -574,12 +508,11 @@ file = { glyph = "◆", color = "196" }
 wrap_around = true
 [preview]
 enabled = true
-[preview.image]
-backend = "shell"
-script = 'printf "IMAGE_PREVIEW"'
 [preview.keys]
 zoom = "alt-x"
 """)
+        self.wait(lambda s: self.frame(s, 'pick-c'))
+        self.tmux('send-keys', '-t', 'test:0.0', 'Tab')
         compact = self.wait(lambda s: 'MUST_RESTORE_A' in s and self.frame(s))
         before = self.terminal_position()
 
@@ -588,7 +521,7 @@ zoom = "alt-x"
             line = screen.splitlines()[3]
             return (self.frame(screen, None) == (2, 0, 3, 100) and pane == (5, 0, 10, 100)
                     and content in screen and line.startswith('│') and line.endswith('│')
-                    and re.search(r'◆ pick-a\.txt +◆ pick-b\.txt +◆ pick-c\.png', line))
+                    and re.search(r'◆ pick-a\.txt +◆ pick-b\.txt', line))
 
         self.tmux('send-keys', '-t', 'test:0.0', 'M-x')
         self.wait(lambda s: horizontal(s, 'pick-a.txt', 'MUST_RESTORE_A'))
@@ -615,6 +548,8 @@ zoom = "alt-x"
         self.tmux('send-keys', '-t', 'test:0.0', 'C-u')
         self.wait(lambda s: 'cat pick-' not in s)
         self.tmux('send-keys', '-t', 'test:0.0', '-l', 'cat pick-')
+        self.wait(lambda s: self.frame(s, 'pick-c'))
+        self.tmux('send-keys', '-t', 'test:0.0', 'Tab')
         self.wait(lambda s: self.frame(s) == self.frame(compact) and 'MUST_RESTORE_A' in s)
 
     def test_accepting_a_candidate_ends_the_zoom(self):

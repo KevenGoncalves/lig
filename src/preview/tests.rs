@@ -5,6 +5,7 @@ use std::time::SystemTime;
 
 use super::*;
 use crate::engine::{Kind, Suggestion};
+use crate::preview::config::Backend;
 
 struct Fixture(PathBuf);
 
@@ -31,12 +32,17 @@ impl Drop for Fixture {
 }
 
 fn request(path: PathBuf) -> Request {
-    Request {
-        cwd: path.parent().unwrap().to_owned(),
-        path,
-        search_path: None,
-        viewport: (32, 10),
-        classify_only: false,
+    Request { cwd: path.parent().unwrap().to_owned(), path, search_path: None, viewport: (32, 10) }
+}
+
+fn shell(script: &str) -> Provider {
+    Provider {
+        backend: Backend::Shell,
+        command: Vec::new(),
+        interpreter: None,
+        script: Some(script.into()),
+        output: Output::Ansi,
+        max_lines: 200,
     }
 }
 
@@ -65,64 +71,62 @@ fn configuration_is_opt_in_validated_and_resolves_rules() {
         max_height = 18
         [preview.text]
         max_lines = 120
-        line_numbers = false
-        syntax_highlighting = false
+        [preview.directory]
         backend = "shell"
-        script = "printf '%s' \"$LIG_PREVIEW_FILE\""
-        [preview.image]
-        max_lines = 80
+        script = "ls"
         [preview.rules.".JSON"]
         backend = "command"
         command = ["jq", ".", "{file}"]
+        [preview.rules."tar.gz"]
+        backend = "command"
+        command = ["tar", "tf", "{file}"]
+        [preview.rules.gz]
+        backend = "command"
+        command = ["zcat", "{file}"]
     "#,
     )
     .unwrap()
     .preview;
-    assert_eq!(cfg.min_height, 11);
-    assert_eq!(cfg.max_height, 18);
+    assert_eq!((cfg.min_height, cfg.max_height), (11, 18));
+    let default = Config::default();
     assert_eq!(cfg.text.max_lines, 120);
-    assert_eq!(cfg.image.max_lines, 80);
-    assert_eq!(routing::engine(&cfg, "json", routing::Category::Text).backend, Backend::Command);
-    assert_eq!(routing::engine(&cfg, "yaml", routing::Category::Text).backend, Backend::Shell);
-    assert_eq!(routing::engine(&cfg, "zip", routing::Category::Archive).backend, Backend::Native);
+    assert_eq!((cfg.text.script, cfg.text.command), (default.text.script, default.text.command));
+    assert_eq!((cfg.directory.backend, cfg.directory.command.len()), (Backend::Shell, 0));
+    let rules = Config { rules: cfg.rules, ..Config::default() };
+    let program = |name: &str| rule(&rules, Path::new(name)).map(|(_, p)| p.command[0].clone());
+    assert_eq!(program("a.Json").as_deref(), Some("jq"));
+    assert_eq!(program("backup.2026.TAR.GZ").as_deref(), Some("tar"));
+    assert_eq!(program("log.gz").as_deref(), Some("zcat"));
+    assert_eq!(program("notes.txt"), None);
+    assert_eq!(program("json"), None);
     for table in [
         "[preview]\nwidth = 28",
-        "[preview]\nheight = 8",
-        "[preview]\nmin_width = 28",
-        "[preview]\nmax_width = 'auto'",
         "[preview]\nmin_height = '60%'",
-        "[preview]\nmax_height = 'auto'",
         "[preview]\nmin_height = 0",
         "[preview]\nmax_height = 0",
-        "[preview]\nmargin = 1",
-        "[preview]\npreserve_prompt = true",
-        "[preview.keys]\nresize_floating = 'alt-z'",
-        "[preview.keys]\ntoggle_layout = 'alt-f'",
         "[preview]\nmax_bytes = 0",
-        "[preview]\nmax_lines = 2",
-        "[preview]\nposition = 'auto'",
-        "[preview]\nstart_hidden = true",
-        "[preview]\nauto_open_delay_ms = 10",
-        "[preview]\nlayout = 'inline'",
-        "[preview.text]\nmax_lines = 5000",
-        "[preview]\nscreen_margin = 41",
-        "[preview]\nanimation = 'fade'",
-        "[preview]\nshow_on = 'always'",
+        "[preview]\ntimeout_ms = 0",
         "[preview]\nunknown = 1",
+        "[preview.text]\nmax_lines = 5000",
+        "[preview.text]\nbackend = 'native'",
         "[preview.text]\nbackend = 'command'",
+        "[preview.text]\nbackend = 'command'\ncommand = ['']",
+        "[preview.text]\nbackend = 'command'\ncommand = ['cat']\nscript = 'cat'",
         "[preview.text]\nbackend = 'shell'",
+        "[preview.text]\ncommand = ['cat', '{file}']",
+        "[preview.rules.md]\nmax_lines = 10",
+        "[preview.rules.'a/b']\nbackend = 'command'\ncommand = ['cat']",
+        "[preview.rules.md]\nbackend = 'command'\ncommand = ['cat']\n[preview.rules.'.MD']\nbackend = 'command'\ncommand = ['cat']",
         "[preview.keys]\nup = 'not a key'",
+        "[preview.keys]\nzoom = 'alt-P'\nopen = 'shift-alt-p'",
     ] {
         assert!(parse(table).is_err(), "{table}");
     }
-    let legacy =
-        parse("[preview.image]\nline_numbers = false\nsyntax_highlighting = true\nfallback = 'native'").unwrap();
-    let generated = toml::to_string(&legacy).unwrap();
-    for key in ["line_numbers", "syntax_highlighting", "fallback"] {
-        assert!(!generated.contains(key));
-    }
     let defaults = toml::to_string_pretty(&crate::config::Config::default()).unwrap();
-    assert!(!parse(&defaults).unwrap().preview.enabled);
+    let printed = parse(&defaults).unwrap().preview;
+    assert!(!printed.enabled);
+    assert_eq!(printed.text.script, Config::default().text.script);
+    assert_eq!(printed.directory.command, Config::default().directory.command);
 }
 
 #[test]
@@ -154,18 +158,6 @@ fn filesystem_adapter_uses_insert_value_and_respects_the_typed_path_prefix() {
 }
 
 #[test]
-fn category_routing_uses_extensions_only() {
-    use routing::Category::*;
-    assert_eq!(routing::extension(Path::new("data.TAR.GZ")), "tar.gz");
-    assert_eq!(routing::category("webm", false), Media);
-    assert_eq!(routing::category("mkv", false), Media);
-    assert_eq!(routing::category("tar.gz", false), Archive);
-    assert_eq!(routing::category("png", false), Image);
-    assert_eq!(routing::category("ini", false), Text);
-    assert_eq!(routing::category("", true), Directory);
-}
-
-#[test]
 fn cache_reuses_external_content_and_checks_file_stamp_and_viewport() {
     let dir = Fixture::new();
     let path = dir.file("file.txt", "old contents");
@@ -174,8 +166,7 @@ fn cache_reuses_external_content_and_checks_file_stamp_and_viewport() {
     let script =
         if cfg!(windows) { "Get-Content -Raw -LiteralPath $env:LIG_PREVIEW_FILE" } else { "cat \"$LIG_PREVIEW_FILE\"" };
     let mut config = Config::default();
-    config.text.backend = Backend::Shell;
-    config.text.script = Some(script.into());
+    config.text = shell(script);
     let first = load(&request, &config, &mut cache, &|| false);
     assert!(Arc::ptr_eq(&first, &load(&request, &config, &mut cache, &|| false)));
     fs::write(&path, "new contents").unwrap();
@@ -191,11 +182,58 @@ fn cache_reuses_external_content_and_checks_file_stamp_and_viewport() {
     assert_eq!(cache.items.len(), 1);
 }
 
+/// Tools that don't exist, so lig shows the files itself.
+fn without_tools() -> Config {
+    crate::config::Config::parse(
+        "[preview.text]\nbackend = 'command'\ncommand = ['lig-test-missing']\n\
+         [preview.directory]\nbackend = 'command'\ncommand = ['lig-test-missing']\n",
+    )
+    .unwrap()
+    .preview
+}
+
 #[test]
-fn missing_provider_never_reads_or_renders_file_contents() {
+fn files_without_a_tool_are_shown_plainly() {
     let dir = Fixture::new();
-    let source = request(dir.file("private.txt", "must stay unread"));
-    assert_eq!(text(&read(&source, &Config::default())), "External preview unavailable");
+    let config = without_tools();
+    let show = |path: PathBuf| text(&read(&request(path), &config));
+    assert_eq!(show(dir.file("a.txt", "one\ntwo\x1b[2J")), " 1 one\n 2 two\u{fffd}[2J");
+    assert_eq!(show(dir.file("empty", "")), "Empty file");
+    assert_eq!(show(dir.file("data.bin", b"\x7fELF\0\0")), "Binary file, 6 bytes");
+    assert_eq!(show(dir.0.join("gone")), "Cannot open: entity not found");
+    let short = Config { max_bytes: 6, ..without_tools() };
+    assert_eq!(text(&read(&request(dir.0.join("a.txt")), &short)), " 1 one\n 2 tw");
+}
+
+#[test]
+fn folders_without_a_tool_are_listed_folders_first() {
+    let dir = Fixture::new();
+    let mut config = without_tools();
+    let root = dir.0.join("root");
+    fs::create_dir_all(root.join("src")).unwrap();
+    let show = |config: &Config| text(&read(&request(root.clone()), config));
+    assert_eq!(text(&read(&request(root.join("src")), &config)), "Empty folder");
+    for name in ["b.txt", "A.txt", "c.txt"] {
+        fs::write(root.join(name), "").unwrap();
+    }
+    assert_eq!(show(&config), format!("src{}\nA.txt\nb.txt\nc.txt", std::path::MAIN_SEPARATOR));
+    config.directory.max_lines = 3;
+    assert_eq!(show(&config), format!("src{}\nA.txt\n… 2 more", std::path::MAIN_SEPARATOR));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_binary_file_reaches_only_the_tool_set_for_its_extension() {
+    let dir = Fixture::new();
+    let config = crate::config::Config::parse(
+        "[preview.text]\nbackend = 'command'\ncommand = ['printf', 'TEXT_TOOL']\n\
+         [preview.rules.png]\nbackend = 'command'\ncommand = ['printf', 'PNG_TOOL']\n",
+    )
+    .unwrap()
+    .preview;
+    let show = |name| text(&read(&request(dir.file(name, b"\0\x01")), &config));
+    assert_eq!(show("a.png"), "PNG_TOOL");
+    assert_eq!(show("a.bin"), "Binary file, 2 bytes");
 }
 
 #[cfg(unix)]
@@ -256,22 +294,20 @@ fn external_argv_and_shell_keep_unicode_and_metacharacters_as_data() {
 
 #[cfg(unix)]
 #[test]
-fn external_failure_timeout_and_overflow_show_simple_message() {
+fn a_tool_that_fails_or_takes_too_long_is_replaced() {
     let dir = Fixture::new();
-    let request = request(dir.file("file.txt", "native fallback"));
+    let request = request(dir.file("file.txt", "contents"));
     for command in [
         vec!["lig-test-missing-preview-command"],
-        vec!["sh", "-c", "exit 3"],
+        vec!["sh", "-c", "printf partial; exit 3"],
         vec!["sh", "-c", "sleep 4"],
-        vec!["printf", "%0220d", "0"],
         vec!["printf", "\x1b[31m"],
-        vec!["sh", "-c", "printf '%0400d' 0 >&2"],
     ] {
-        let mut cfg = Config { max_bytes: 64, timeout_ms: 90, ..Config::default() };
+        let mut cfg = Config { timeout_ms: 90, ..Config::default() };
         cfg.text.backend = Backend::Command;
         cfg.text.command = command.iter().map(|s| (*s).to_owned()).collect();
         let start = Instant::now();
-        assert_eq!(text(&read(&request, &cfg)), "External preview unavailable", "{command:?}");
+        assert_eq!(text(&read(&request, &cfg)), " 1 contents", "{command:?}");
         assert!(start.elapsed() < Duration::from_secs(2));
     }
 }
@@ -285,16 +321,8 @@ fn obsolete_work_is_cancelled_and_only_the_latest_document_is_delivered() {
     let started = dir.0.join("started");
     let leaked = dir.0.join("leaked");
     let mut config = Config { timeout_ms: 5000, ..Config::default() };
-    config.text.backend = Backend::Shell;
-    config.text.script = Some("cat \"$LIG_PREVIEW_FILE\"".into());
-    config.rules.insert(
-        "txt".into(),
-        config::Engine {
-            backend: Backend::Shell,
-            script: Some("touch started; (sleep .8; touch leaked) & wait; printf obsolete".into()),
-            ..Default::default()
-        },
-    );
+    config.text = shell("cat \"$LIG_PREVIEW_FILE\"");
+    config.rules.insert("txt".into(), shell("touch started; (sleep .8; touch leaked) & wait; printf obsolete"));
     let (tx, rx) = crossbeam_channel::unbounded();
     let worker = Worker::start(config, move |id, doc| {
         tx.send((id, doc)).unwrap();
@@ -346,10 +374,6 @@ fn preview_key_defaults_distinguish_visibility_and_zoom() {
     assert_eq!(keys::split(b"\x1b[122;3u")[0].1, zoom);
     assert_eq!(keys::split(b"\x1bp")[0].1, toggle);
 
-    let config = crate::config::Config::parse("[preview]\nshow_controls=true\npreserve_completion=true").unwrap();
-    let roundtrip = toml::to_string(&config).unwrap();
-    assert!(!roundtrip.contains("show_controls") && !roundtrip.contains("preserve_completion"));
-    assert!(crate::config::Config::parse("[preview.keys]\nzoom='alt-P'\nopen='shift-alt-p'").is_err());
     let defaults = crate::config::Config::parse("").unwrap().preview;
     assert_eq!(defaults.min_height, 10);
     assert_eq!(defaults.max_height, 20);

@@ -20,7 +20,7 @@ flate2 = "1"
 libc = "0.2.190"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
-toml = { version = "1.1.8", features = ["preserve_order"] }
+toml = "1.1.8"
 unicode-segmentation = "1.12"
 unicode-width = "0.2.2"
 vt100 = "0.16.2"
@@ -48,7 +48,7 @@ windows-sys = { version = "0.61.2", features = [
 
 [build-dependencies]
 flate2 = "1"
-serde_json = "1"
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
 
 # Compressing the spec archive is slow in an unoptimized build script.
 [profile.dev.build-override]

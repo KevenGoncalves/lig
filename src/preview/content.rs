@@ -53,6 +53,7 @@ impl Text {
         }
     }
 
+    #[cfg(test)]
     pub fn plain(text: &str, max_lines: usize) -> Self {
         let mut doc = TextBuilder::new(max_lines);
         for line in text.lines().take(max_lines) {

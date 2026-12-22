@@ -7,7 +7,7 @@ use crossbeam_channel::Sender;
 use unicode_width::UnicodeWidthStr;
 
 use super::{Event, Session, shifted};
-use crate::engine::Suggestion;
+use crate::engine::{Kind, Suggestion};
 use crate::keys::{Bindings, Key};
 use crate::popup::{self, Rect};
 use crate::preview::{
@@ -55,7 +55,6 @@ pub(super) struct State {
     height_requested: bool,
     preferred_columns: u16,
     wide_order: Option<layout::WideOrder>,
-    zoom_eligible: Option<bool>,
     selection: Option<usize>,
     /// The suggestion whose preview was closed; another one shows its own.
     closed: Option<(usize, PathBuf)>,
@@ -108,7 +107,6 @@ impl State {
             height_requested: false,
             preferred_columns: 0,
             wide_order: None,
-            zoom_eligible: None,
             selection: None,
             closed: None,
             request: None,
@@ -148,7 +146,6 @@ impl State {
             self.pending_id = worker.cancel();
         }
         self.doc = None;
-        self.zoom_eligible = None;
         self.height_requested = false;
         self.preferred_columns = 0;
         self.refresh_at = None;
@@ -178,10 +175,7 @@ impl State {
         }
         let same_file = self.request.as_ref().is_some_and(|old| old.path == request.path);
         let same_source = self.request.as_ref().is_some_and(|old| old.same_source(&request));
-        let same_render =
-            self.request.as_ref().is_some_and(|old| same_source && old.classify_only == request.classify_only);
         if !same_source {
-            self.zoom_eligible = None;
             self.height_requested = false;
             self.preferred_columns = 0;
         }
@@ -191,7 +185,7 @@ impl State {
         if !same_file {
             self.scroll = 0;
         }
-        if !same_render {
+        if !same_source {
             self.doc = None;
             self.loading_since = Some(Instant::now());
             self.loading_frame = 0;
@@ -437,15 +431,13 @@ impl Session {
                 if preview.selection != Some(self.selected) {
                     return false;
                 }
-                if preview.zoom_eligible == Some(true) {
-                    if preview.wide_requested {
-                        preview.reset_zoom();
-                    } else {
-                        preview.wide_requested = true;
-                    }
-                } else if preview.doc.as_ref().is_some_and(|doc| doc.height_zoom) {
+                if self.items[self.selected].kind != Kind::File {
                     preview.height_requested =
                         !preview.height_requested && drawn.frame.height < self.cfg.preview.max_height;
+                } else if preview.wide_requested {
+                    preview.reset_zoom();
+                } else {
+                    preview.wide_requested = true;
                 }
                 true
             }
@@ -460,17 +452,8 @@ impl Session {
 
     pub(super) fn on_preview_ready(&mut self, id: u64, result: Arc<Document>) {
         if let Some(preview) = self.preview.as_mut().filter(|p| p.pending_id == id)
-            && let Some(request) = &preview.request
+            && preview.request.is_some()
         {
-            preview.zoom_eligible = Some(result.supports_zoom());
-            if request.classify_only {
-                preview.loading_since = None;
-                self.mark_dirty();
-                return;
-            }
-            if !result.height_zoom {
-                preview.height_requested = false;
-            }
             if preview.placement.is_some_and(|pane| !pane.expanded()) {
                 // A width-sensitive backend may return shorter lines on a narrower viewport.
                 preview.preferred_columns = preview.preferred_columns.max(result.width().saturating_add(2));
@@ -553,16 +536,10 @@ impl Session {
         };
         let key = (self.selected, path.clone());
         let config = &self.cfg.preview;
-        let mut request = Request {
-            path,
-            cwd: preview.cwd.clone(),
-            search_path: self.env.path.clone(),
-            viewport: (0, 0),
-            classify_only: false,
-        };
+        let mut request =
+            Request { path, cwd: preview.cwd.clone(), search_path: self.env.path.clone(), viewport: (0, 0) };
         let same_source = preview.request.as_ref().is_some_and(|old| old.same_source(&request));
-        let eligible = if same_source { preview.zoom_eligible } else { None };
-        let wide = preview.wide_requested && eligible == Some(true);
+        let wide = preview.wide_requested && item.kind == Kind::File;
         let tall = same_source && preview.height_requested;
         let (glyph, color) =
             crate::icons::glyph(item.kind, item.icon, &item.label, crate::icons::use_nerd(&self.cfg.ui.icons));
@@ -606,10 +583,6 @@ impl Session {
             let preferred = if same_source { preview.preferred_columns } else { 0 };
             let Some((mut menu, position, width)) = side_menu(ui, size.1, preferred, layout_menu) else {
                 preview.placement = None;
-                if preview.wide_requested && eligible.is_none() {
-                    request.classify_only = true;
-                    preview.request(request, config);
-                }
                 return PreviewLayout::Hidden;
             };
             let above = prompt.start.saturating_sub(known_from);

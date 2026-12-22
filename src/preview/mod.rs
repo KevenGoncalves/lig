@@ -5,170 +5,13 @@ mod external;
 pub(crate) mod layout;
 pub(crate) mod menu;
 pub(crate) mod mouse;
-mod routing {
-    //! Extension routing for external preview providers.
-    use std::path::Path;
-
-    use super::config::{Config, Engine};
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum Category {
-        Text,
-        Image,
-        Archive,
-        Media,
-        Directory,
-    }
-
-    pub fn extension(path: &Path) -> String {
-        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
-        const COMPOUND: &[&str] = &[
-            "tar.gz", "tar.bz2", "tar.xz", "tar.lzma", "tar.lz", "tar.zst", "tar.lz4", "tar.z", "cpio.gz", "cpio.bz2",
-            "cpio.xz", "cpio.zst",
-        ];
-        COMPOUND
-            .iter()
-            .find(|ext| name.strip_suffix(**ext).is_some_and(|base| base.ends_with('.')))
-            .map(|ext| (*ext).to_owned())
-            .unwrap_or_else(|| path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase())
-    }
-
-    pub fn category(ext: &str, directory: bool) -> Category {
-        if directory {
-            return Category::Directory;
-        }
-        if matches!(
-            ext,
-            "png"
-                | "jpg"
-                | "jpeg"
-                | "jpe"
-                | "jfif"
-                | "gif"
-                | "webp"
-                | "bmp"
-                | "tiff"
-                | "svg"
-                | "ico"
-                | "avif"
-                | "heic"
-                | "heif"
-        ) {
-            Category::Image
-        } else if matches!(
-            ext,
-            "zip"
-                | "zipx"
-                | "tar"
-                | "tgz"
-                | "tbz"
-                | "tbz2"
-                | "txz"
-                | "tlz"
-                | "tzst"
-                | "tlz4"
-                | "tz"
-                | "gz"
-                | "7z"
-                | "rar"
-                | "xz"
-                | "bz2"
-                | "zst"
-                | "zstd"
-                | "lz4"
-                | "lz"
-                | "lzma"
-                | "z"
-                | "cpio"
-                | "cab"
-                | "iso"
-                | "xar"
-                | "pkg"
-                | "lha"
-                | "lzh"
-                | "deb"
-                | "ar"
-                | "rpm"
-                | "dmg"
-                | "wim"
-                | "tar.gz"
-                | "tar.bz2"
-                | "tar.xz"
-                | "tar.lzma"
-                | "tar.lz"
-                | "tar.zst"
-                | "tar.lz4"
-                | "tar.z"
-                | "cpio.gz"
-                | "cpio.bz2"
-                | "cpio.xz"
-                | "cpio.zst"
-        ) {
-            Category::Archive
-        } else if matches!(
-            ext,
-            "mp4"
-                | "m4v"
-                | "mov"
-                | "mkv"
-                | "mk3d"
-                | "webm"
-                | "avi"
-                | "mts"
-                | "m2ts"
-                | "mpg"
-                | "mpeg"
-                | "3gp"
-                | "3g2"
-                | "flv"
-                | "wmv"
-                | "asf"
-                | "mp3"
-                | "mp2"
-                | "m4a"
-                | "m4b"
-                | "aac"
-                | "flac"
-                | "wav"
-                | "wave"
-                | "aiff"
-                | "aif"
-                | "aifc"
-                | "ogg"
-                | "oga"
-                | "ogv"
-                | "opus"
-                | "ac3"
-                | "eac3"
-                | "wma"
-                | "alac"
-                | "ape"
-                | "mka"
-        ) {
-            Category::Media
-        } else {
-            Category::Text
-        }
-    }
-
-    pub fn engine<'a>(config: &'a Config, ext: &str, category: Category) -> &'a Engine {
-        config.rules.get(ext).or_else(|| ext.rsplit_once('.').and_then(|(_, ext)| config.rules.get(ext))).unwrap_or(
-            match category {
-                Category::Text => &config.text,
-                Category::Image => &config.image,
-                Category::Archive => &config.archive,
-                Category::Media => &config.media,
-                Category::Directory => &config.directory,
-            },
-        )
-    }
-}
-
+mod plain;
 pub(crate) mod render;
 pub(crate) mod target;
 
 use std::collections::VecDeque;
 use std::fs::Metadata;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -179,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crossbeam_channel::{Receiver, Sender};
 
 pub use config::Config;
-use config::{Backend, Output};
+use config::{Output, Provider};
 use content::Text;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,7 +31,6 @@ pub struct Request {
     pub(crate) cwd: PathBuf,
     pub(crate) search_path: Option<String>,
     pub(crate) viewport: (u16, u16),
-    pub(crate) classify_only: bool,
 }
 
 impl Request {
@@ -201,18 +43,12 @@ impl Request {
 pub struct Document {
     pub(crate) text: Text,
     text_width: u16,
-    pub(crate) file_text: bool,
-    pub(crate) height_zoom: bool,
 }
 
 impl Document {
-    pub(crate) fn supports_zoom(&self) -> bool {
-        self.file_text
-    }
-
     fn new(mut text: Text) -> Self {
         text.trim_blank_tail();
-        Self { text_width: render::text_width(&text), text, file_text: false, height_zoom: true }
+        Self { text_width: render::text_width(&text), text }
     }
 
     pub(crate) fn width(&self) -> u16 {
@@ -358,80 +194,84 @@ impl Drop for Worker {
     }
 }
 
+/// The rule for the longest matching extension: `tar.gz` before `gz`.
+fn rule<'a>(config: &'a Config, path: &Path) -> Option<(&'a str, &'a Provider)> {
+    let name = path.file_name()?.to_str()?.to_lowercase();
+    name.match_indices('.')
+        .find_map(|(dot, _)| config.rules.get_key_value(&name[dot + 1..]))
+        .map(|(extension, provider)| (extension.as_str(), provider))
+}
+
 fn load(request: &Request, config: &Config, cache: &mut Cache, cancelled: &dyn Fn() -> bool) -> Arc<Document> {
-    let plain = |text| Arc::new(Document::new(Text::plain(text, config.text.max_lines)));
-    let Ok(meta) = request.path.metadata() else {
-        return plain("Preview unavailable");
+    let document = |text| Arc::new(Document::new(text));
+    let path = &request.path;
+    let meta = match path.metadata() {
+        Ok(meta) => meta,
+        Err(e) => return document(plain::error(&e)),
     };
-    if !(meta.is_file() || meta.is_dir()) {
-        return plain("External preview unavailable");
+    let directory = meta.is_dir();
+    if !directory && !meta.is_file() {
+        return document(plain::message("Not a regular file"));
     }
     let key = Key::new(request, &meta);
     if let Some(cached) = key.as_ref().and_then(|key| cache.get(key)) {
         return cached;
     }
 
-    let directory = meta.is_dir();
-    let ext = if directory { String::new() } else { routing::extension(&request.path) };
-    let category = routing::category(&ext, directory);
-    let engine = routing::engine(config, &ext, category);
-    let file_text = category == routing::Category::Text;
-    if request.classify_only {
-        let mut document = Document::new(Text::plain("", 1));
-        document.file_text = file_text;
-        return Arc::new(document);
-    }
-    if cancelled() {
-        return plain("");
-    }
-
-    let result = if engine.backend == Backend::Native {
-        Err(anyhow::anyhow!("no external preview provider configured"))
-    } else {
-        let args = external::Arguments {
-            file: &request.path,
-            cwd: &request.cwd,
-            search_path: request.search_path.as_deref(),
-            width: request.viewport.0,
-            height: request.viewport.1,
-            extension: &ext,
-            max_lines: engine.max_lines,
+    let rule = if directory { None } else { rule(config, path) };
+    let note = if directory || rule.is_some() { None } else { plain::binary(path, meta.len()) };
+    let text = note.unwrap_or_else(|| {
+        let extension = path.extension().filter(|_| !directory).and_then(|ext| ext.to_str());
+        let extension = extension.unwrap_or_default().to_lowercase();
+        let (extension, provider) = match rule {
+            Some(rule) => rule,
+            None => (extension.as_str(), if directory { &config.directory } else { &config.text }),
         };
-        external::command(engine, &args)
-            .and_then(|command| {
-                let timeout = Duration::from_millis(config.timeout_ms);
-                external::run(command, None, config.max_bytes, timeout, cancelled)
-            })
-            .and_then(|bytes| {
-                content::external(&bytes, engine.max_lines, engine.output == Output::Ansi)
-                    .ok_or_else(|| anyhow::anyhow!("no usable preview output"))
-            })
-    };
-
-    let document = match result {
-        Ok(text) => {
-            let mut document = Document::new(text);
-            document.file_text = file_text;
-            document.height_zoom = !file_text;
-            Arc::new(document)
-        }
-        Err(error) if !cancelled() => {
-            crate::log(&format!("external preview unavailable: {error}"));
-            plain("External preview unavailable")
-        }
-        Err(_) => plain(""),
-    };
+        run(request, provider, extension, config, cancelled).unwrap_or_else(|e| {
+            if cancelled() {
+                return plain::message("");
+            }
+            crate::log(&format!("preview: {e}; showing it without a tool"));
+            let text = if directory {
+                plain::folder(path, provider.max_lines)
+            } else {
+                plain::binary(path, meta.len())
+                    .map_or_else(|| plain::file(path, provider.max_lines, config.max_bytes), Ok)
+            };
+            text.unwrap_or_else(|e| plain::error(&e))
+        })
+    });
+    let document = document(text);
     if !cancelled()
         && let Some(key) = key
     {
-        let expires = if directory {
-            Some(Instant::now() + Duration::from_secs(2))
-        } else {
-            Some(Instant::now() + Duration::from_secs(5))
-        };
-        cache.insert(key, document.clone(), expires);
+        // A tool can show more than the file: a folder's subfolders, what Git says about it.
+        let expires = Instant::now() + Duration::from_secs(if directory { 2 } else { 5 });
+        cache.insert(key, document.clone(), Some(expires));
     }
     document
+}
+
+fn run(
+    request: &Request,
+    provider: &Provider,
+    extension: &str,
+    config: &Config,
+    cancelled: &dyn Fn() -> bool,
+) -> anyhow::Result<Text> {
+    let args = external::Arguments {
+        file: &request.path,
+        cwd: &request.cwd,
+        search_path: request.search_path.as_deref(),
+        width: request.viewport.0,
+        height: request.viewport.1,
+        extension,
+        max_lines: provider.max_lines,
+    };
+    let command = external::command(provider, &args)?;
+    let bytes = external::run(command, None, config.max_bytes, Duration::from_millis(config.timeout_ms), cancelled)?;
+    content::external(&bytes, provider.max_lines, provider.output == Output::Ansi)
+        .ok_or_else(|| anyhow::anyhow!("no output"))
 }
 
 #[cfg(test)]

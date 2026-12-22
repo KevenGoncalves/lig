@@ -1251,53 +1251,6 @@ fn default_shell() -> PathBuf {
 
 /// What `lig config` adds after the defaults.
 const CONFIG_EXAMPLES: &str = r##"
-# External preview tools. Enable previews in the [preview] section to show them.
-# Preview contents come from the configured external tools.
-[preview.directory]
-backend = "shell"
-interpreter = "sh"
-script = '''
-if command -v eza >/dev/null 2>&1; then exec eza --color=always --icons=always --group-directories-first --git --git-ignore --tree --level=3 -a -- "$LIG_PREVIEW_FILE"
-elif command -v tree >/dev/null 2>&1; then exec tree -a -C -L 3 --gitignore -- "$LIG_PREVIEW_FILE"
-else exec ls -la -- "$LIG_PREVIEW_FILE"; fi
-'''
-output = "ansi"
-
-[preview.text]
-backend = "shell"
-interpreter = "sh"
-script = '''
-if command -v bat >/dev/null 2>&1; then exec bat --color=always --style=numbers --paging=never --line-range=:500 -- "$LIG_PREVIEW_FILE"
-elif command -v batcat >/dev/null 2>&1; then exec batcat --color=always --style=numbers --paging=never --line-range=:500 -- "$LIG_PREVIEW_FILE"
-else exec sed -n '1,500p' "$LIG_PREVIEW_FILE"; fi
-'''
-max_lines = 500
-output = "ansi"
-
-[preview.media]
-backend = "shell"
-interpreter = "sh"
-script = '''
-if command -v mediainfo >/dev/null 2>&1; then exec mediainfo -- "$LIG_PREVIEW_FILE"; fi
-exec file -- "$LIG_PREVIEW_FILE"
-'''
-output = "plain"
-
-[preview.archive]
-backend = "shell"
-interpreter = "sh"
-script = '''
-if command -v 7zz >/dev/null 2>&1; then tool=7zz; elif command -v 7z >/dev/null 2>&1; then tool=7z; else exit 1; fi
-info=$("$tool" l -bd -p- -- "$LIG_PREVIEW_FILE") || exit 1
-printf '%s\n' "$info" | while IFS= read -r line; do
-    case "$line" in 'Path = '*) show=1; path=${line#Path = }; printf 'Path = %s\n' "${path##*/}"; continue;; esac; [ "${show:-0}" = 1 ] && printf '%s\n' "$line"
-done
-'''
-max_lines = 300
-output = "plain"
-"##;
-
-const CONFIG_EXAMPLE_COMMENTS: &str = r##"
 # [colors] changes any of the theme's: "#rrggbb", a 256-color number, or "default".
 # [colors]
 # bg = "#1e1e2e"
@@ -1319,69 +1272,12 @@ const CONFIG_EXAMPLE_COMMENTS: &str = r##"
 # folder = "📁"
 # git-branch = { color = "208" }
 # "*.rs" = { glyph = "🦀", color = "#dea584" }
+
+# [preview.rules] picks another tool for some extensions.
+# [preview.rules.json]
+# backend = "command"
+# command = ["jq", "--color-output", ".", "{file}"]
 "##;
-
-const WINDOWS_CONFIG_EXAMPLES: &str = r##"
-[preview.directory]
-backend = "shell"
-interpreter = "powershell.exe"
-script = '''
-$eza = Get-Command eza -CommandType Application -ErrorAction SilentlyContinue
-if ($eza) { & $eza.Source --color=always --icons=always --group-directories-first --git --git-ignore --tree --level=3 -a -- $env:LIG_PREVIEW_FILE; exit $LASTEXITCODE }
-else { Get-ChildItem -Force -LiteralPath $env:LIG_PREVIEW_FILE | Format-Table -AutoSize }
-'''
-output = "ansi"
-
-[preview.text]
-backend = "shell"
-interpreter = "powershell.exe"
-script = '''
-$bat = Get-Command bat, batcat -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($bat) { & $bat.Source --color=always --style=numbers --paging=never --line-range=:500 -- $env:LIG_PREVIEW_FILE; exit $LASTEXITCODE }
-else { Get-Content -LiteralPath $env:LIG_PREVIEW_FILE -TotalCount 500 }
-'''
-max_lines = 500
-output = "ansi"
-
-[preview.media]
-backend = "shell"
-interpreter = "powershell.exe"
-script = '''
-$tool = Get-Command mediainfo -CommandType Application -ErrorAction SilentlyContinue
-if ($tool) { & $tool.Source -- $env:LIG_PREVIEW_FILE; exit $LASTEXITCODE }
-else { Get-Item -LiteralPath $env:LIG_PREVIEW_FILE | Format-List Name, Length, Extension }
-'''
-output = "plain"
-
-[preview.archive]
-backend = "shell"
-interpreter = "powershell.exe"
-script = '''
-$tool = Get-Command 7zz, 7z -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $tool) { exit 1 }
-$lines = @(& $tool.Source l -bd -p- -- $env:LIG_PREVIEW_FILE); if ($LASTEXITCODE -ne 0) { exit 1 }
-$show = $false; foreach ($line in $lines) { if ($line -like 'Path = *') { $show = $true; $line = 'Path = ' + [IO.Path]::GetFileName($line.Substring(7)) }; if ($show) { $line } }
-'''
-max_lines = 300
-output = "plain"
-"##;
-
-fn default_config_for_platform(windows: bool) -> Result<String> {
-    let mut defaults = toml::Value::try_from(config::Config::default())?;
-    let preview = defaults
-        .get_mut("preview")
-        .and_then(toml::Value::as_table_mut)
-        .ok_or_else(|| anyhow::anyhow!("default preview configuration is not a table"))?;
-    for engine in ["text", "image", "archive", "media", "directory"] {
-        preview.remove(engine);
-    }
-    let providers = if windows { WINDOWS_CONFIG_EXAMPLES } else { CONFIG_EXAMPLES };
-    Ok(format!("{}{providers}{CONFIG_EXAMPLE_COMMENTS}", toml::to_string_pretty(&defaults)?))
-}
-
-fn default_config() -> Result<String> {
-    default_config_for_platform(cfg!(windows))
-}
 
 /// Bytes of padding the re-exec appends to `lig shell`'s argv.
 #[cfg(unix)]
@@ -1512,7 +1408,9 @@ fn main() -> Result<()> {
         Cmd::Preview(args) => preview(args),
         Cmd::Config { what: ConfigCmd::Path } => println!("{}", config::config_path().display()),
         Cmd::Config { what: ConfigCmd::Default } => {
-            print!("{}", default_config()?);
+            print!("{}", toml::to_string_pretty(&config::Config::default())?);
+            // These have no defaults (the theme's colors, the built-in icons), so they're shown as examples.
+            print!("{CONFIG_EXAMPLES}");
         }
     }
     Ok(())
@@ -1561,36 +1459,17 @@ mod shell_tests {
 
     #[test]
     fn config_examples_are_valid_settings() {
-        for windows in [false, true] {
-            let generated = default_config_for_platform(windows).unwrap();
-            let sections: Vec<_> = generated.lines().filter(|line| line.starts_with('[')).collect();
-            assert_eq!(&sections[..4], ["[ui]", "[keys]", "[behavior]", "[preview]"]);
-            let cfg = crate::config::Config::parse(&generated).unwrap();
-            assert!(!cfg.preview.enabled);
-            for (name, engine) in [
-                ("directory", &cfg.preview.directory),
-                ("text", &cfg.preview.text),
-                ("media", &cfg.preview.media),
-                ("archive", &cfg.preview.archive),
-            ] {
-                assert_eq!(engine.backend, preview::config::Backend::Shell, "{name}");
-                assert_eq!(engine.interpreter.as_deref(), Some(if windows { "powershell.exe" } else { "sh" }));
-                let script = engine.script.as_deref().unwrap();
-                assert!(script.lines().filter(|line| !line.trim().is_empty()).count() <= 5, "{name}: {script}");
-                assert!(script.contains("LIG_PREVIEW_FILE"), "{name}");
-            }
-        }
-
-        // The commented color/icon examples remain valid when uncommented.
-        let examples: String = CONFIG_EXAMPLE_COMMENTS
+        // Uncommented, the examples `lig config` prints are a config file lig reads.
+        let toml: String = CONFIG_EXAMPLES
             .lines()
             .filter_map(|l| l.strip_prefix("# "))
-            .filter(|l| l.contains(" = ") || matches!(*l, "[colors]" | "[icons]"))
+            .filter(|l| l.contains(" = ") || matches!(*l, "[colors]" | "[icons]" | "[preview.rules.json]"))
             .map(|l| format!("{l}\n"))
             .collect();
-        let cfg: config::Config = toml::from_str(&examples).unwrap();
+        let cfg: config::Config = toml::from_str(&toml).unwrap();
         assert_eq!(cfg.colors.match_fg.as_deref(), Some("214"));
         assert_eq!(cfg.icons.len(), 3);
+        assert_eq!(cfg.preview.rules["json"].command[0], "jq");
     }
 
     #[test]

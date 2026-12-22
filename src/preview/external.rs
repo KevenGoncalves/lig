@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use super::config::{Backend, Engine};
+use super::config::{Backend, Provider};
 
 pub struct Arguments<'a> {
     pub file: &'a Path,
@@ -45,7 +45,7 @@ fn expand(mut argument: &str, values: &[(&str, &str, OsString)]) -> OsString {
     out
 }
 
-pub fn command(engine: &Engine, arguments: &Arguments<'_>) -> anyhow::Result<Command> {
+pub fn command(engine: &Provider, arguments: &Arguments<'_>) -> anyhow::Result<Command> {
     let command = match engine.backend {
         Backend::Command => return command_from_argv(&engine.command, arguments),
         Backend::Shell => {
@@ -64,7 +64,6 @@ pub fn command(engine: &Engine, arguments: &Arguments<'_>) -> anyhow::Result<Com
             }
             cmd
         }
-        Backend::Native => anyhow::bail!("native preview has no external command"),
     };
     Ok(environment(command, arguments))
 }
