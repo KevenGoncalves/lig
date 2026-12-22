@@ -1,6 +1,7 @@
 //! lig: IDE-style autocomplete for zsh, bash, fish, nushell, PowerShell and cmd, in any terminal.
 //! `lig shell` ([`session`]) runs the shell in a PTY and draws the popup; [`engine`] makes the suggestions.
 
+mod autoupdate;
 mod config;
 mod engine;
 mod exec;
@@ -771,32 +772,19 @@ fn verify_checksum(dir: &Path, archive: &str) -> Result<()> {
         .context("the download doesn't match its checksum")
 }
 
-fn update(check: bool, force: bool) -> Result<()> {
-    use std::process::Command;
-    let current = env!("CARGO_PKG_VERSION");
-    let target = std::env::current_exe()?.canonicalize()?;
-    let manager = package_manager(&target);
-    let repo = env!("CARGO_PKG_REPOSITORY").trim_start_matches("https://github.com/");
-    let curl = |args: &[&str]| -> Result<String> {
-        let out = Command::new("curl")
-            .args([
-                "-fsSL",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--connect-timeout",
-                "10",
-                "--max-time",
-                "60",
-            ])
-            .args(args)
-            .output()
-            .context("running curl (is it installed?)")?;
-        anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim());
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    };
+fn curl(args: &[&str]) -> Result<String> {
+    let out = std::process::Command::new("curl")
+        .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", "60"])
+        .args(args)
+        .output()
+        .context("running curl (is it installed?)")?;
+    anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim());
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
 
+/// The latest release on GitHub, as its API describes it, and its version.
+fn latest_release() -> Result<(serde_json::Value, String)> {
+    let repo = env!("CARGO_PKG_REPOSITORY").trim_start_matches("https://github.com/");
     let release: serde_json::Value = serde_json::from_str(
         &curl(&[
             "-H",
@@ -806,21 +794,14 @@ fn update(check: bool, force: bool) -> Result<()> {
         .context("looking up the latest release")?,
     )?;
     let tag = release["tag_name"].as_str().context("the latest release has no tag")?;
-    let latest = tag.trim_start_matches('v');
-    if version_key(latest) <= version_key(current) && !force {
-        let note = if version_key(latest) < version_key(current) { " (newer than the latest release)" } else { "" };
-        println!("lig: {current} is up to date{note}.");
-        return Ok(());
-    }
-    if check {
-        let how = manager.map_or("lig update", |(_, how)| how);
-        println!("lig: {latest} is available (you have {current}). Run `{how}` to install it.");
-        return Ok(());
-    }
-    if let Some((name, how)) = manager {
-        anyhow::bail!("lig was installed with {name}, so update it there: {how}");
-    }
+    let version = tag.trim_start_matches('v').to_string();
+    Ok((release, version))
+}
 
+/// Downloads `release` (version `latest`) and puts its lig in place of `target`.
+fn install_release(release: &serde_json::Value, latest: &str, target: &Path) -> Result<()> {
+    use std::process::Command;
+    let tag = release["tag_name"].as_str().unwrap_or(latest);
     let platform = release_target(std::env::consts::OS, std::env::consts::ARCH)
         .context("no prebuilt lig for this platform; build from source instead")?;
     let name = format!("lig-{latest}-{platform}");
@@ -861,13 +842,34 @@ fn update(check: bool, force: bool) -> Result<()> {
             // A running program can't be replaced on Windows, but it can be renamed.
             let old = target.with_extension("old.exe");
             let _ = std::fs::remove_file(&old);
-            std::fs::rename(&target, &old).with_context(|| format!("moving {} aside", target.display()))?;
+            std::fs::rename(target, &old).with_context(|| format!("moving {} aside", target.display()))?;
         }
-        std::fs::rename(&new, &target).with_context(|| format!("replacing {}", target.display()))?;
+        std::fs::rename(&new, target).with_context(|| format!("replacing {}", target.display()))?;
         Ok(())
     })();
     let _ = std::fs::remove_dir_all(&work);
-    result?;
+    result
+}
+
+fn update(check: bool, force: bool) -> Result<()> {
+    let current = env!("CARGO_PKG_VERSION");
+    let target = std::env::current_exe()?.canonicalize()?;
+    let manager = package_manager(&target);
+    let (release, latest) = latest_release()?;
+    if version_key(&latest) <= version_key(current) && !force {
+        let note = if version_key(&latest) < version_key(current) { " (newer than the latest release)" } else { "" };
+        println!("lig: {current} is up to date{note}.");
+        return Ok(());
+    }
+    if check {
+        let how = manager.map_or("lig update", |(_, how)| how);
+        println!("lig: {latest} is available (you have {current}). Run `{how}` to install it.");
+        return Ok(());
+    }
+    if let Some((name, how)) = manager {
+        anyhow::bail!("lig was installed with {name}, so update it there: {how}");
+    }
+    install_release(&release, &latest, &target)?;
     let what =
         if latest == current { format!("reinstalled {latest}") } else { format!("updated {current} → {latest}") };
     println!("lig: {what} ({}). Open a new terminal tab to use it (open tabs keep the old version).", target.display());
@@ -1279,14 +1281,39 @@ const ARGV_PAD: usize = 4096;
 /// Detected by the positional, not an env var, so a nested lig doesn't inherit it.
 #[cfg(unix)]
 fn needs_reexec(args: &[std::ffi::OsString], no_mirror: bool) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let padded = args.get(2).is_some_and(|a| !a.is_empty() && a.as_bytes().iter().all(|&b| b == b' '));
-    !no_mirror && args.get(1).is_some_and(|a| a == "shell") && !padded
+    !no_mirror && starts_terminal(args)
+}
+
+/// `lig shell` as a terminal starts it, before any re-exec (which pads its argv).
+fn starts_terminal(args: &[std::ffi::OsString]) -> bool {
+    let padded = args.get(2).is_some_and(|a| !a.is_empty() && a.as_encoded_bytes().iter().all(|&b| b == b' '));
+    args.get(1).is_some_and(|a| a == "shell") && !padded
+}
+
+/// Runs `exe`, a lig just installed in place of this one, with this one's arguments.
+fn run_instead(exe: &Path, args: &[std::ffi::OsString]) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = std::process::Command::new(exe).arg0(&args[0]).args(&args[1..]).exec();
+        log(&format!("update: running the new lig failed: {err}; continuing with this one"));
+    }
+    // Windows has no exec: the new lig runs under this one, which ends with it.
+    #[cfg(windows)]
+    match std::process::Command::new(exe).args(&args[1..]).status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(err) => log(&format!("update: running the new lig failed: {err}; continuing with this one")),
+    }
 }
 
 fn main() -> Result<()> {
-    #[cfg(unix)]
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    // A new release the background check found: asked about once, as the terminal opens.
+    if starts_terminal(&args)
+        && let Some(new) = autoupdate::ask_at_start()
+    {
+        run_instead(&new, &args);
+    }
     #[cfg(unix)]
     if needs_reexec(&args, std::env::var_os("LIG_NO_MIRROR").is_some()) {
         use std::os::unix::process::CommandExt;
@@ -1333,6 +1360,7 @@ fn main() -> Result<()> {
             // SAFETY: no other threads exist yet.
             unsafe { std::env::remove_var("OSC7577_TOKEN") };
             icons::detect_in_background();
+            autoupdate::check_in_background();
             let code = session::run(shell.unwrap_or_else(default_shell), login, resume, token)?;
             std::process::exit(code);
         }
