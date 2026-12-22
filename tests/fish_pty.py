@@ -24,7 +24,7 @@ def fish_quote(value):
 
 class Fish:
     def __init__(self, wrapped=False, vi=False, shell=None, extra_config="", disabled=False, complete_commands=False, after_config="",
-                 lig_config="", specs=None):
+                 lig_config="", specs=None, terminal_type='xterm-256color'):
         shell = shell or FISH
         if not shell:
             raise unittest.SkipTest('fish is unavailable')
@@ -35,7 +35,7 @@ class Fish:
                         XDG_DATA_HOME=str(self.home / 'data'), XDG_STATE_HOME=str(self.home / 'state'),
                         XDG_RUNTIME_DIR=str(self.home / 'runtime'),
                         PATH=str(BIN.parent) + os.pathsep + os.environ.get('PATH', ''),
-                        SHELL=shell, TERM='xterm-256color', LIG_INSERT_FILE=str(self.home / 'insert'),
+                        SHELL=shell, TERM=terminal_type, LIG_INSERT_FILE=str(self.home / 'insert'),
                         LIG_QUERY_FILE=str(self.home / 'query'), LIG_LOG='1', TMPDIR=str(self.home / 'tmp'))
         for key in ['LIG_DISABLE', 'LIG_TTY', 'LIG_PID', 'INSIDE_EMACS']:
             self.env.pop(key, None)

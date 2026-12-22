@@ -20,9 +20,20 @@ pub enum Cmd<'a> {
     Argv(&'a [String]),
 }
 
+/// When to end a command before its timeout.
+#[derive(Default, Clone, Copy)]
+pub struct Limits<'a> {
+    /// Output past this many lines or bytes is left out: the command is ended, as `| head`
+    /// would end it, and that counts as success.
+    pub lines: Option<usize>,
+    pub bytes: Option<usize>,
+    /// Checked while it runs: true once its output is no longer wanted. The status is 130 then.
+    pub cancelled: Option<&'a dyn Fn() -> bool>,
+}
+
 /// Runs locally, or on the host of a `lig ssh` session.
 pub fn run(cmd: Cmd<'_>, cwd: &Path, env: &[(String, String)], timeout: Duration, remote: Option<&Remote>) -> Output {
-    run_limited(cmd, cwd, env, timeout, remote, None)
+    run_limited(cmd, cwd, env, timeout, remote, Limits::default())
 }
 
 /// Like [`run`], for the first `lines` lines of output only: then the command is ended, as
@@ -36,20 +47,20 @@ pub fn run_head(
     remote: Option<&Remote>,
     lines: usize,
 ) -> Output {
-    run_limited(cmd, cwd, env, timeout, remote, Some(lines))
+    run_limited(cmd, cwd, env, timeout, remote, Limits { lines: Some(lines), ..Limits::default() })
 }
 
-fn run_limited(
+pub fn run_limited(
     cmd: Cmd<'_>,
     cwd: &Path,
     env: &[(String, String)],
     timeout: Duration,
     remote: Option<&Remote>,
-    lines: Option<usize>,
+    limits: Limits<'_>,
 ) -> Output {
     if let Some(r) = remote {
         let argv = r.argv(cmd, cwd, env);
-        return run_limited(Cmd::Argv(&argv), Path::new(""), &[], timeout, None, lines);
+        return run_limited(Cmd::Argv(&argv), Path::new(""), &[], timeout, None, limits);
     }
     let mut c = match cmd {
         Cmd::Shell(s) => {
@@ -88,23 +99,28 @@ fn run_limited(
     };
     let mut so = child.stdout.take().unwrap();
     let mut se = child.stderr.take().unwrap();
-    // Set once `lines` lines are in: the command is ended then.
+    // Set once a limit is reached: the command is ended then.
     let enough = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let reached = enough.clone();
+    let cancelled = || limits.cancelled.is_some_and(|cancelled| cancelled());
+    let limits = (limits.lines, limits.bytes);
     let t_out = std::thread::spawn(move || {
         let mut b = Vec::new();
-        let Some(limit) = lines else {
+        if limits.0.is_none() && limits.1.is_none() {
             let _ = so.read_to_end(&mut b);
             return b;
-        };
+        }
+        let (lines, bytes) = (limits.0.unwrap_or(usize::MAX), limits.1.unwrap_or(usize::MAX));
         let mut chunk = [0u8; 8192];
         while let Ok(n) = so.read(&mut chunk) {
             if n == 0 {
                 break;
             }
             b.extend_from_slice(&chunk[..n]);
-            if let Some((end, _)) = b.iter().enumerate().filter(|&(_, &c)| c == b'\n').nth(limit.saturating_sub(1)) {
-                b.truncate(end + 1);
+            let last = b.iter().enumerate().filter(|&(_, &c)| c == b'\n').nth(lines.saturating_sub(1));
+            let end = last.map_or(b.len(), |(end, _)| end + 1).min(bytes);
+            if last.is_some() || b.len() >= bytes {
+                b.truncate(end);
                 reached.store(true, std::sync::atomic::Ordering::Relaxed);
                 break;
             }
@@ -118,23 +134,27 @@ fn run_limited(
     });
     let deadline = Instant::now() + timeout;
     let cut = || enough.load(std::sync::atomic::Ordering::Relaxed);
-    let timed_out = loop {
+    let unfinished = loop {
         if exited(&mut child) {
-            break false;
+            break None;
         }
         if cut() {
             kill(&mut child);
-            break false;
+            break None;
+        }
+        if cancelled() {
+            kill(&mut child);
+            break Some(130);
         }
         if Instant::now() >= deadline {
             kill(&mut child);
-            break true;
+            break Some(124);
         }
         std::thread::sleep(Duration::from_millis(2));
     };
     // A background process it started (`cmd &`) can hold the pipes open after it exits.
     let done = |until: Instant| {
-        while !(t_out.is_finished() && t_err.is_finished()) && Instant::now() < until {
+        while !(t_out.is_finished() && t_err.is_finished()) && Instant::now() < until && !cancelled() {
             std::thread::sleep(Duration::from_millis(2));
         }
         t_out.is_finished() && t_err.is_finished()
@@ -143,11 +163,11 @@ fn run_limited(
         kill(&mut child);
         done(Instant::now() + Duration::from_millis(100));
     }
-    let status = match child.wait() {
-        _ if timed_out => 124,
+    let status = match (unfinished, child.wait()) {
+        (Some(status), _) => status,
         _ if cut() => 0,
-        Ok(st) => st.code().unwrap_or(1),
-        Err(_) => 1,
+        (None, Ok(st)) => st.code().unwrap_or(1),
+        (None, Err(_)) => 1,
     };
     let collect = |t: std::thread::JoinHandle<Vec<u8>>| {
         let bytes = if t.is_finished() { t.join().unwrap_or_default() } else { Vec::new() };
@@ -228,6 +248,28 @@ mod tests {
         // Fewer lines than asked for: all of them, as `run` gives them.
         let out = run_head(Cmd::Shell("echo a; echo b; exit 2"), Path::new(""), &[], Duration::from_secs(5), None, 3);
         assert_eq!((out.status, out.stdout.as_str()), (2, "a\nb\n"));
+    }
+
+    #[test]
+    fn a_byte_limit_and_a_cancellation_end_the_command() {
+        fn run(script: &str, limits: Limits<'_>) -> (i32, String) {
+            let start = Instant::now();
+            let out = run_limited(Cmd::Shell(script), Path::new(""), &[], Duration::from_secs(5), None, limits);
+            assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+            (out.status, out.stdout)
+        }
+        let bytes = Limits { bytes: Some(5), ..Limits::default() };
+        assert_eq!(run("while :; do echo abc; done", bytes), (0, "abc\na".into()));
+        let both = Limits { lines: Some(1), ..bytes };
+        assert_eq!(run("while :; do echo abc; done", both), (0, "abc\n".into()));
+        let cancel = |script| {
+            let start = Instant::now();
+            let cancelled = || start.elapsed() > Duration::from_millis(300);
+            run(script, Limits { cancelled: Some(&cancelled), ..Limits::default() }).0
+        };
+        assert_eq!(cancel("sleep 5"), 130);
+        // Also when only a background process is left.
+        assert_eq!(cancel("sleep 5 &"), 0);
     }
 
     #[test]

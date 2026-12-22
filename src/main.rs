@@ -24,6 +24,7 @@ mod nushell;
 mod osc;
 mod parser;
 mod popup;
+mod preview;
 mod process;
 #[cfg(target_os = "linux")]
 mod procfs;
@@ -1271,6 +1272,11 @@ const CONFIG_EXAMPLES: &str = r##"
 # folder = "📁"
 # git-branch = { color = "208" }
 # "*.rs" = { glyph = "🦀", color = "#dea584" }
+
+# [preview.rules] picks another tool for some extensions.
+# [preview.rules.json]
+# backend = "command"
+# command = ["jq", "--color-output", ".", "{file}"]
 "##;
 
 /// Bytes of padding the re-exec appends to `lig shell`'s argv.
@@ -1457,12 +1463,13 @@ mod shell_tests {
         let toml: String = CONFIG_EXAMPLES
             .lines()
             .filter_map(|l| l.strip_prefix("# "))
-            .filter(|l| l.contains(" = ") || matches!(*l, "[colors]" | "[icons]"))
+            .filter(|l| l.contains(" = ") || matches!(*l, "[colors]" | "[icons]" | "[preview.rules.json]"))
             .map(|l| format!("{l}\n"))
             .collect();
         let cfg: config::Config = toml::from_str(&toml).unwrap();
         assert_eq!(cfg.colors.match_fg.as_deref(), Some("214"));
         assert_eq!(cfg.icons.len(), 3);
+        assert_eq!(cfg.preview.rules["json"].command[0], "jq");
     }
 
     #[test]
