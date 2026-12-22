@@ -303,6 +303,10 @@ git_status_badges = true   # mark what `git add` offers with what's left to stag
 completers = []            # for commands with no spec: ["shell", "argc"], see below
 disabled_commands = []     # never show the popup for these
 
+[update]
+mode = "off"               # "prompt": ask [Y/n] when a new release is out; "reminder": only say so
+days = 7                   # days between checks, once on
+
 [colors]                   # change any of the theme's: "#rrggbb", a 256-color number, "default"
 selected_bg = "#45475a"
 match_fg = "214"           # also bg, fg, selected_fg, description_fg, border_fg, scrollbar_fg…
@@ -421,6 +425,12 @@ its own: with `alias ls=eza`, an `ls.toml` makes `ls` complete from it and `eza`
   package manager updates there, and `lig update` tells you how. Open tabs keep their version.
   In nu, run `lig install nu` again afterwards (by hand: write the two files again), as its
   integration is a copy.
+- **Automatic check**: off unless you turn it on, with `mode = "prompt"` in `[update]`. Then,
+  once a week, Lig looks for a new release in the background; the next terminal you open asks
+  `Update now? [Y/n]` before its shell starts (Enter or `y` installs it, and that terminal
+  goes on with the new version). After a no, it asks again at the next check. A Lig from a
+  package manager only tells you, as does `mode = "reminder"`; `days` sets how often. Not
+  for Nix.
 - **Skip it once**: `LIG_DISABLE=1 zsh`.
 - **Remove**: `lig uninstall` (or `lig uninstall <shell>`), before removing a packaged Lig.
 
@@ -497,6 +507,7 @@ Thanks to the contributors:
 - [@rrittste](https://github.com/rrittste)
 - [@techwizrd](https://github.com/techwizrd)
 - [@thomasaarholt](https://github.com/thomasaarholt)
+- [@tibuntu](https://github.com/tibuntu)
 - [@vishudhshah](https://github.com/vishudhshah)
 - [@WWW4R4E](https://github.com/WWW4R4E)
 - [@xnmp](https://github.com/xnmp)

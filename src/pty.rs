@@ -73,6 +73,19 @@ mod imp {
             Ok((Pty { master: pair.master, child }, reader, writer))
         }
 
+        /// Whether the terminal itself acts on control byte `b` now: a signal (Ctrl+C) or flow
+        /// control (Ctrl+S). Programs that read these keys themselves turn that off.
+        pub fn acts_on(&self, b: u8) -> bool {
+            let Some(fd) = self.master.as_raw_fd() else { return false };
+            let mut t: libc::termios = unsafe { std::mem::zeroed() };
+            if unsafe { libc::tcgetattr(fd, &mut t) } != 0 {
+                return false;
+            }
+            let is = |chars: &[usize]| chars.iter().any(|&c| t.c_cc[c] == b);
+            (t.c_lflag & libc::ISIG != 0 && is(&[libc::VINTR, libc::VQUIT, libc::VSUSP]))
+                || (t.c_iflag & libc::IXON != 0 && is(&[libc::VSTART, libc::VSTOP]))
+        }
+
         pub fn pid(&self) -> Option<u32> {
             self.child.process_id()
         }
@@ -342,6 +355,11 @@ mod imp {
                 pty.pid = pi.dwProcessId;
                 Ok((pty, Box::new(reader), Box::new(writer)))
             }
+        }
+
+        /// Windows has no terminal settings to tell: keys go to the console as they came.
+        pub fn acts_on(&self, _: u8) -> bool {
+            false
         }
 
         pub fn pid(&self) -> Option<u32> {

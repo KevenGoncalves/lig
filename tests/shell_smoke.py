@@ -14,6 +14,7 @@ import termios
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 from fish_pty import BUFFER_KEY, Fish
 
 
@@ -307,6 +308,73 @@ class ShellSmoke(unittest.TestCase):
         finally:
             subprocess.run(base + ['kill-server'], capture_output=True, timeout=5)
             self.assertEqual(term.close(17), 17)
+
+    def test_zsh_ghostty_marks_leave_the_themes_first_prompt_alone(self):
+        """PR #88: Ghostty's hook marks each newline of the prompt it finds, which breaks a theme's
+        ${...} with newlines inside, so it has to run before the theme sets its prompt."""
+        shell = os.environ.get('LIG_TEST_ZSH') or shutil.which('zsh')
+        if not shell:
+            self.skipTest('zsh is unavailable')
+        with tempfile.TemporaryDirectory(prefix='lig-ghostty-') as resources:
+            script = Path(resources, 'shell-integration/zsh/ghostty-integration')
+            script.parent.mkdir(parents=True)
+            # What matters here of Ghostty's own script.
+            script.write_text(
+                'typeset -gi _ghostty_state\n'
+                '_ghostty_precmd() {\n'
+                "  [[ $precmd_functions[-1] == _ghostty_precmd ]] && PS1=${PS1//$'\\n'/$'\\n%{\\e]133;A;k=s\\a%}'}\n"
+                '}\n'
+                '_ghostty_deferred_init() {\n'
+                '  precmd_functions=(${precmd_functions:#_ghostty_deferred_init} _ghostty_precmd)\n'
+                '  _ghostty_precmd\n'
+                '}\n'
+                'precmd_functions+=(_ghostty_deferred_init)\n')
+            # Like powerlevel10k, the theme keeps its hook last.
+            theme = ('setopt prompt_subst\n'
+                     '_theme() {\n'
+                     "  PS1='${:-status'$?$'\\n''test}> '\n"
+                     '  precmd_functions=(${precmd_functions:#_theme} _theme)\n'
+                     '}\n'
+                     'precmd_functions+=(_theme)\n')
+            with mock.patch.dict(os.environ, LIG_GHOSTTY='1', GHOSTTY_RESOURCES_DIR=resources):
+                term = Fish(wrapped=True, shell=shell, extra_config=theme)
+            try:
+                self.assertIn('status0\ntest> ', term.plain().decode())
+                start = len(term.output)
+                term.send('print -r -- "state=$+_ghostty_state"; false\r')
+                term.wait_text('status1\ntest> ', start)
+                self.assertIn('state=1', term.plain(start).decode())
+            finally:
+                term.close()
+
+    def test_zsh_popup_after_a_plugins_expand_widget(self):
+        """Issue #86: zsh-abbr's Space runs abbr-expand-and-insert, which isn't zsh's own expansion."""
+        shell = os.environ.get('LIG_TEST_ZSH') or shutil.which('zsh')
+        if not shell:
+            self.skipTest('zsh is unavailable')
+        term = Fish(wrapped=True, shell=shell,
+                    specs={'demo': '{"name":"demo","subcommands":[{"name":"alpha"},{"name":"beta"}]}'},
+                    after_config='abbr-expand-and-insert() { zle self-insert }\n'
+                                 'zle -N abbr-expand-and-insert\n'
+                                 'bindkey " " abbr-expand-and-insert\n'
+                                 'bindkey "^Xe" expand-word\npart=al\n')
+        try:
+            term.send('demo')
+            start = len(term.output)
+            term.send(' ')
+            term.wait_popup('alpha', start)
+            term.clear()
+            # zsh's own expansion still keeps the popup away, until the next key.
+            term.send('demo $part')
+            start = len(term.output)
+            term.send(b'\x18e')
+            term.read(1)
+            self.assertNotIn('alpha', term.plain(start).decode())
+            term.send('p')
+            term.wait_popup('alpha', start)
+            term.assert_buffer('demo alp')
+        finally:
+            term.close()
 
     def test_zsh_tab_opens_popup_then_moves_selection(self):
         """PR #74: with Tab bound to toggle and next, Tab opens the popup and the next Tab

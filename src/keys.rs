@@ -248,6 +248,44 @@ fn keypad(raw: &[u8]) -> Option<u8> {
     }
 }
 
+/// `input` with the Ctrl keys the terminal acts on itself (`acts_on`: Ctrl+C interrupts) as the
+/// control bytes it knows them by, if it has any. A terminal left in an extended keyboard mode
+/// sends them as `ESC [ 99 ; 5 u` or `ESC [ 27 ; 5 ; 99 ~`, which interrupt nothing (#89).
+pub fn plain_control(input: &[u8], acts_on: impl Fn(u8) -> bool) -> Option<Vec<u8>> {
+    let plain = |raw: &[u8]| control(raw).filter(|&b| acts_on(b));
+    let keys = split(input);
+    if !keys.iter().any(|(raw, _)| plain(raw).is_some()) {
+        return None;
+    }
+    Some(keys.iter().flat_map(|(raw, _)| plain(raw).map_or(raw.to_vec(), |b| vec![b])).collect())
+}
+
+/// The control byte of an extended Ctrl+key press without other modifiers.
+fn control(raw: &[u8]) -> Option<u8> {
+    let params = raw.strip_prefix(b"\x1b[")?;
+    let (params, kitty) = match params.strip_suffix(b"u") {
+        Some(p) => (p, true),
+        None => (params.strip_suffix(b"~")?.strip_prefix(b"27;")?, false),
+    };
+    let mut fields = std::str::from_utf8(params).ok()?.split(';');
+    let (code, mods) = if kitty {
+        let code = fields.next()?;
+        (code, fields.next()?)
+    } else {
+        let mods = fields.next()?;
+        (fields.next()?, mods)
+    };
+    // `mods:event`: 1 is a press, 2 a repeat, 3 a release.
+    let (mods, event) = mods.split_once(':').unwrap_or((mods, "1"));
+    // Caps Lock (64) and Num Lock (128) don't change the key.
+    let mods = mods.parse::<u32>().ok()?.checked_sub(1)? & !(64 | 128);
+    if mods != 4 || !matches!(event, "1" | "2") {
+        return None;
+    }
+    let code: u8 = code.split(':').next()?.parse().ok()?;
+    matches!(code, b'a'..=b'z' | b'A'..=b'Z' | b'\\'..=b'_').then_some(code & 0x1f)
+}
+
 /// Split an input chunk into `(bytes, key)` pairs.
 pub fn split(input: &[u8]) -> Vec<(&[u8], Key)> {
     let mut out = vec![];
@@ -523,6 +561,30 @@ mod tests {
         assert_eq!(plain(b"\x1b[57414;5u"), None);
         assert_eq!(plain(b"\x1bOA\r\x1b[13u"), None);
         assert_eq!(plain(b"\x1b[200~a\x1bOMb\x1b[201~"), None);
+    }
+
+    #[test]
+    fn control_keys_the_terminal_acts_on_are_their_bytes() {
+        let signals = |s: &[u8]| plain_control(s, |b| [0x03, 0x1a, 0x1c].contains(&b));
+        assert_eq!(signals(b"\x1b[99;5u\x1b[122;5u\x1b[92;5u").as_deref(), Some(&b"\x03\x1a\x1c"[..]));
+        assert_eq!(signals(b"a\x1b[27;5;99~\x1b[A").as_deref(), Some(&b"a\x03\x1b[A"[..]));
+        // Num Lock, Caps Lock, a repeat, and an alternate key.
+        assert_eq!(signals(b"\x1b[99;133u\x1b[99;69u\x1b[99;5:2u\x1b[99:67;5u").as_deref(), Some(&[3; 4][..]));
+        // Releases, other modifiers, other keys and pastes stay as they are.
+        for other in [
+            b"\x1b[99;5:3u".as_slice(),
+            b"\x1b[99;6u",
+            b"\x1b[99;7u",
+            b"\x1b[99u",
+            b"\x1b[97;5u",
+            b"\x1b[27;6;99~",
+            b"\x1b[3;5~",
+            b"\x03",
+            b"\x1b[200~\x1b[99;5u\x1b[201~",
+        ] {
+            assert_eq!(signals(other), None, "{other:?}");
+        }
+        assert_eq!(plain_control(b"\x1b[99;5u", |_| false), None);
     }
 
     #[test]

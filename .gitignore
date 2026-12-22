@@ -4,3 +4,7 @@ __pycache__/
 /lig-*.tar.gz
 /lig-*.tar.gz.sha256
 /result
+
+# Claude handoff notes (local only)
+HANDOFF.md
+WORKLOG.md

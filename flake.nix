@@ -24,6 +24,8 @@
             version = (nixpkgs.lib.importTOML ./Cargo.toml).package.version;
             src = ./.;
             cargoLock.lockFile = ./Cargo.lock;
+            # The `git add` completion tests run git.
+            nativeCheckInputs = [ pkgs.git ];
             # PTY tests need an existing HOME for their child process's working directory.
             preCheck = ''
               export HOME="$TMPDIR"
