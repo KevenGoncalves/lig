@@ -14,8 +14,9 @@ if [[ -o interactive && -z "$LIG_DISABLE" && -n "$LIG_TTY" && "$LIG_TTY" == "$TT
     builtin emulate -L zsh
     local msg
     # No popup during history browsing or zsh's own completion: those keys stay with zsh.
+    # Only zsh's own expand widgets: zsh-abbr's Space runs abbr-expand-and-insert (#86).
     if (( ${ISEARCHMATCH_ACTIVE:-0} )) || [[ $KEYMAP == (vicmd|menuselect) ]] || [[ -n $PREBUFFER ]] \
-        || [[ $LASTWIDGET == (*history*|*beginning-search*|up-line*|down-line*|*-search-*|*complete*|*expand*|menu-*) ]]; then
+        || [[ $LASTWIDGET == (*history*|*beginning-search*|up-line*|down-line*|*-search-*|*complete*|(.|)expand-*|_expand_*|list-expand|menu-*) ]]; then
       msg=$'\e]6973;H\a'
     else
       # Mask control chars so they can't end the OSC; replacing keeps $CURSOR valid.

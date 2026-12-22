@@ -308,6 +308,35 @@ class ShellSmoke(unittest.TestCase):
             subprocess.run(base + ['kill-server'], capture_output=True, timeout=5)
             self.assertEqual(term.close(17), 17)
 
+    def test_zsh_popup_after_a_plugins_expand_widget(self):
+        """Issue #86: zsh-abbr's Space runs abbr-expand-and-insert, which isn't zsh's own expansion."""
+        shell = os.environ.get('LIG_TEST_ZSH') or shutil.which('zsh')
+        if not shell:
+            self.skipTest('zsh is unavailable')
+        term = Fish(wrapped=True, shell=shell,
+                    specs={'demo': '{"name":"demo","subcommands":[{"name":"alpha"},{"name":"beta"}]}'},
+                    after_config='abbr-expand-and-insert() { zle self-insert }\n'
+                                 'zle -N abbr-expand-and-insert\n'
+                                 'bindkey " " abbr-expand-and-insert\n'
+                                 'bindkey "^Xe" expand-word\npart=al\n')
+        try:
+            term.send('demo')
+            start = len(term.output)
+            term.send(' ')
+            term.wait_popup('alpha', start)
+            term.clear()
+            # zsh's own expansion still keeps the popup away, until the next key.
+            term.send('demo $part')
+            start = len(term.output)
+            term.send(b'\x18e')
+            term.read(1)
+            self.assertNotIn('alpha', term.plain(start).decode())
+            term.send('p')
+            term.wait_popup('alpha', start)
+            term.assert_buffer('demo alp')
+        finally:
+            term.close()
+
     def test_zsh_tab_opens_popup_then_moves_selection(self):
         """PR #74: with Tab bound to toggle and next, Tab opens the popup and the next Tab
         moves through it, even typed before the suggestions come."""
