@@ -17,35 +17,6 @@ use crate::preview::{
     menu, mouse, render, target,
 };
 
-fn git_preview_mode(line: &str) -> Option<&'static str> {
-    let parsed = crate::parser::parse(line);
-    let [git, subcommand, args @ ..] = parsed.tokens.as_slice() else { return None };
-    let git_command = matches!(git.value.as_str(), "git" | "git.exe")
-        || cfg!(windows) && (git.value.eq_ignore_ascii_case("git") || git.value.eq_ignore_ascii_case("git.exe"));
-    if !git_command
-        || !line.trim_start().strip_prefix(&git.raw).is_some_and(|rest| rest.starts_with(char::is_whitespace))
-        || parsed.current.redirect
-        || args.iter().any(|token| token.redirect)
-    {
-        return None;
-    }
-    let mut args = args.iter().map(|token| token.value.as_str()).peekable();
-    let mode = match (subcommand.value.as_str(), args.peek().copied()) {
-        ("diff", Some("--cached" | "--staged")) | ("restore", Some("--staged" | "-S")) => {
-            args.next();
-            "staged"
-        }
-        ("diff" | "restore", _) => "worktree",
-        ("add", _) => "add",
-        _ => return None,
-    };
-    match args.next() {
-        Some("--") => Some(mode),
-        None if !parsed.current.value.starts_with('-') => Some(mode),
-        _ => None,
-    }
-}
-
 mod screen;
 
 pub(super) use screen::ScreenTracking;
@@ -615,7 +586,7 @@ impl Session {
                 // A width-sensitive backend may return shorter lines on a narrower viewport.
                 preview.preferred_columns = preview.preferred_columns.max(result.width(&self.cfg.ui).saturating_add(2));
             }
-            preview.refresh_at = request.git_mode.is_none().then(|| Instant::now() + REFRESH);
+            preview.refresh_at = Some(Instant::now() + REFRESH);
             if preview.doc.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &result)) {
                 preview.doc = Some(result);
                 preview.loading_since = None;
@@ -707,10 +678,6 @@ impl Session {
             search_path: self.env.path.clone(),
             viewport: (0, 0),
             classify_only: false,
-            git_mode: (config.git.backend != preview::config::Backend::Native && preview.input_tail.is_empty())
-                .then(|| git_preview_mode(&self.line))
-                .flatten()
-                .filter(|mode| *mode != "add" || item.kind != crate::engine::Kind::Folder),
         };
         let same_source = preview.request.as_ref().is_some_and(|old| old.same_source(&request));
         let eligible = if same_source { preview.zoom_eligible } else { None };
@@ -984,7 +951,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::{animation_frame_at, git_preview_mode};
+    use super::animation_frame_at;
     use std::time::Duration;
 
     #[test]
@@ -993,15 +960,5 @@ mod tests {
         assert_eq!(animation_frame_at(Duration::from_millis(75), 300), 1);
         assert_eq!(animation_frame_at(Duration::from_millis(300), 300), 4);
         assert_eq!(animation_frame_at(Duration::ZERO, 0), 4);
-    }
-
-    #[test]
-    fn git_preview_only_handles_known_comparisons() {
-        assert_eq!(git_preview_mode("git restore -S file.txt"), Some("staged"));
-        assert_eq!(git_preview_mode("git diff --cached file.txt"), Some("staged"));
-        assert_eq!(git_preview_mode("git diff -- file --staged"), Some("worktree"));
-        assert_eq!(git_preview_mode("git diff HEAD -- file.txt"), None);
-        assert_eq!(git_preview_mode("git diff --stat -- file.txt"), None);
-        assert_eq!(git_preview_mode("GIT_INDEX_FILE=other git diff file.txt"), None);
     }
 }

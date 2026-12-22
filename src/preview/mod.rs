@@ -216,15 +216,11 @@ pub struct Request {
     pub(crate) search_path: Option<String>,
     pub(crate) viewport: (u16, u16),
     pub(crate) classify_only: bool,
-    pub(crate) git_mode: Option<&'static str>,
 }
 
 impl Request {
     pub(crate) fn same_source(&self, other: &Self) -> bool {
-        self.path == other.path
-            && self.cwd == other.cwd
-            && self.search_path == other.search_path
-            && self.git_mode == other.git_mode
+        self.path == other.path && self.cwd == other.cwd && self.search_path == other.search_path
     }
 }
 
@@ -400,29 +396,22 @@ impl Drop for Worker {
 
 fn load(request: &Request, config: &Config, cache: &mut Cache, cancelled: &dyn Fn() -> bool) -> Arc<Document> {
     let plain = |text| Arc::new(Document::new(Content::Text(content::Text::plain(text, config.text.max_lines))));
-    let git = request.git_mode.is_some();
-    let (meta, key) = if git {
-        // A staged deletion may have no file on disk. A diff depends on more than file metadata.
-        (None, None)
-    } else {
-        let Ok(meta) = request.path.metadata() else {
-            return plain("Preview unavailable");
-        };
-        if !(meta.is_file() || meta.is_dir()) {
-            return plain("External preview unavailable");
-        }
-        let key = Key::new(request, &meta);
-        (Some(meta), key)
+    let Ok(meta) = request.path.metadata() else {
+        return plain("Preview unavailable");
     };
+    if !(meta.is_file() || meta.is_dir()) {
+        return plain("External preview unavailable");
+    }
+    let key = Key::new(request, &meta);
     if let Some(cached) = key.as_ref().and_then(|key| cache.get(key)) {
         return cached;
     }
 
-    let directory = meta.is_some_and(|meta| meta.is_dir());
+    let directory = meta.is_dir();
     let ext = if directory { String::new() } else { routing::extension(&request.path) };
     let category = routing::category(&ext, directory);
-    let engine = if git { &config.git } else { routing::engine(config, &ext, category) };
-    let file_text = (git || category == routing::Category::Text) && engine.output != Output::Graphics;
+    let engine = routing::engine(config, &ext, category);
+    let file_text = category == routing::Category::Text && engine.output != Output::Graphics;
     if request.classify_only {
         let mut document = Document::new(Content::Text(content::Text::plain("", 1)));
         document.file_text = file_text;
@@ -447,7 +436,6 @@ fn load(request: &Request, config: &Config, cache: &mut Cache, cancelled: &dyn F
             width,
             height,
             extension: &ext,
-            git_mode: request.git_mode,
             max_lines: engine.max_lines,
             force_symbols: false,
         };
@@ -459,19 +447,10 @@ fn load(request: &Request, config: &Config, cache: &mut Cache, cancelled: &dyn F
                     config.max_bytes
                 };
                 let timeout = Duration::from_millis(config.timeout_ms);
-                let raw = external::run(command, None, limit, timeout, cancelled)?;
-                if raw.is_empty() || engine.formatter.is_empty() {
-                    return Ok(raw);
-                }
-                let formatted = external::command_from_argv(&engine.formatter, arguments)
-                    .and_then(|command| external::run(command, Some(&raw), limit, timeout, cancelled));
-                Ok(formatted.ok().filter(|bytes| !bytes.is_empty()).unwrap_or(raw))
+                external::run(command, None, limit, timeout, cancelled)
             })
         };
         let decode = |bytes: Vec<u8>| {
-            if git && bytes.is_empty() {
-                return Ok(Content::Text(content::Text::plain("No changes to preview", engine.max_lines)));
-            }
             let content = match engine.output {
                 Output::Plain | Output::Ansi => {
                     content::external(&bytes, engine.max_lines, engine.output == Output::Ansi).map(Content::Text)

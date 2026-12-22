@@ -1253,18 +1253,6 @@ fn default_shell() -> PathBuf {
 const CONFIG_EXAMPLES: &str = r##"
 # External preview tools. Enable previews in the [preview] section to show them.
 # Preview contents come from the configured external tools.
-[preview.git]
-backend = "shell"
-interpreter = "sh"
-script = '''
-set -- git --no-pager --literal-pathspecs diff --no-ext-diff --no-textconv --color=always; if [ "$LIG_PREVIEW_GIT_MODE" = staged ]; then set -- "$@" --cached; fi
-if [ "$LIG_PREVIEW_GIT_MODE" = add ] && { [ -f "$LIG_PREVIEW_FILE" ] || [ -L "$LIG_PREVIEW_FILE" ]; }; then
-    git --literal-pathspecs ls-files --error-unmatch -- "$LIG_PREVIEW_FILE" >/dev/null 2>&1
-    if [ "$?" = 1 ]; then "$@" --no-index -- /dev/null "$LIG_PREVIEW_FILE"; [ "$?" -le 1 ]; exit; fi
-fi; exec "$@" -- "$LIG_PREVIEW_FILE"
-'''
-formatter = ["delta", "--paging=never", "--width={width}"]
-
 [preview.directory]
 backend = "shell"
 interpreter = "sh"
@@ -1345,18 +1333,6 @@ const CONFIG_EXAMPLE_COMMENTS: &str = r##"
 "##;
 
 const WINDOWS_CONFIG_EXAMPLES: &str = r##"
-[preview.git]
-backend = "shell"
-interpreter = "powershell.exe"
-script = '''
-$git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; if (-not $git) { exit 1 }
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
-$opts = @('--no-pager', '--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--color=always'); if ($env:LIG_PREVIEW_GIT_MODE -eq 'staged') { $opts += '--cached' }
-if ($env:LIG_PREVIEW_GIT_MODE -eq 'add' -and (Test-Path -LiteralPath $env:LIG_PREVIEW_FILE -PathType Leaf)) { & $git.Source --literal-pathspecs ls-files --error-unmatch -- $env:LIG_PREVIEW_FILE 2>$null | Out-Null; if ($LASTEXITCODE -eq 1) { & $git.Source @opts --no-index -- /dev/null $env:LIG_PREVIEW_FILE; exit [int]($LASTEXITCODE -gt 1) } }
-& $git.Source @opts -- $env:LIG_PREVIEW_FILE; exit $LASTEXITCODE
-'''
-formatter = ["delta", "--paging=never", "--width={width}"]
-
 [preview.directory]
 backend = "shell"
 interpreter = "powershell.exe"
@@ -1418,7 +1394,7 @@ fn default_config_for_platform(windows: bool) -> Result<String> {
         .get_mut("preview")
         .and_then(toml::Value::as_table_mut)
         .ok_or_else(|| anyhow::anyhow!("default preview configuration is not a table"))?;
-    for engine in ["text", "image", "archive", "media", "directory", "git"] {
+    for engine in ["text", "image", "archive", "media", "directory"] {
         preview.remove(engine);
     }
     let providers = if windows { WINDOWS_CONFIG_EXAMPLES } else { CONFIG_EXAMPLES };
@@ -1613,14 +1589,12 @@ mod shell_tests {
             assert_eq!(&sections[..4], ["[ui]", "[keys]", "[behavior]", "[preview]"]);
             let cfg = crate::config::Config::parse(&generated).unwrap();
             assert!(!cfg.preview.enabled);
-            assert_eq!(cfg.preview.git.formatter, ["delta", "--paging=never", "--width={width}"]);
             for (name, engine) in [
                 ("directory", &cfg.preview.directory),
                 ("text", &cfg.preview.text),
                 ("image", &cfg.preview.image),
                 ("media", &cfg.preview.media),
                 ("archive", &cfg.preview.archive),
-                ("git", &cfg.preview.git),
             ] {
                 assert_eq!(engine.backend, preview::config::Backend::Shell, "{name}");
                 assert_eq!(engine.interpreter.as_deref(), Some(if windows { "powershell.exe" } else { "sh" }));

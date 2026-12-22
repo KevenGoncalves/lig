@@ -1064,7 +1064,7 @@
               "builtin": "git:commits"
             },
             {
-              "builtin": "git:diff-paths"
+              "builtin": "git:modified"
             }
           ]
         },

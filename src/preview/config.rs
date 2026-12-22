@@ -59,8 +59,6 @@ pub struct Engine {
     pub interpreter: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub formatter: Vec<String>,
     pub output: Output,
     pub max_lines: usize,
     #[serde(rename = "fallback", skip_serializing)]
@@ -78,7 +76,6 @@ impl Default for Engine {
             command: Vec::new(),
             interpreter: None,
             script: None,
-            formatter: Vec::new(),
             output: Output::default(),
             max_lines: 200,
             _fallback: None,
@@ -150,8 +147,6 @@ pub struct Config {
     pub archive: Engine,
     pub media: Engine,
     pub directory: Engine,
-    /// Produces the selected Git diff using an external provider.
-    pub git: Engine,
     pub rules: BTreeMap<String, Engine>,
 }
 
@@ -181,7 +176,6 @@ impl Default for Config {
             archive: Engine::default(),
             media: Engine::default(),
             directory: Engine::default(),
-            git: Engine::default(),
             rules: BTreeMap::new(),
         }
     }
@@ -216,7 +210,6 @@ impl Config {
             ("archive", &self.archive),
             ("media", &self.media),
             ("directory", &self.directory),
-            ("git", &self.git),
         ] {
             validate_engine(name, engine)?;
         }
@@ -264,7 +257,6 @@ impl Config {
             ("archive", &self.archive),
             ("media", &self.media),
             ("directory", &self.directory),
-            ("git", &self.git),
         ]
         .into_iter()
         .chain(self.rules.iter().map(|(name, engine)| (name.as_str(), engine)))
@@ -289,14 +281,6 @@ impl Config {
 fn validate_engine(name: &str, engine: &Engine) -> Result<(), String> {
     if !(1..=4096).contains(&engine.max_lines) {
         return Err(format!("preview.{name}.max_lines must be 1–4096"));
-    }
-    if let Some(exe) = engine.formatter.first() {
-        if name != "git" || exe.trim().is_empty() {
-            return Err("preview.git.formatter must name an executable and is only supported for Git".into());
-        }
-    }
-    if name == "git" && engine.output == Output::Graphics {
-        return Err("preview.git.output must be plain or ansi".into());
     }
     Ok(())
 }

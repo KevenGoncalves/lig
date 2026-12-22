@@ -58,11 +58,6 @@ script = '''awk '{printf "%2d %s\n", NR, $0}' "$LIG_PREVIEW_FILE"'''
     return config
 
 
-def generated_git_provider():
-    generated = subprocess.run([BIN, 'config', 'default'], check=True, capture_output=True, text=True).stdout
-    return re.search(r'(?ms)^\[preview\.git\]\n.*?(?=^\[|\Z)', generated)[0]
-
-
 @unittest.skipUnless(ZSH, 'zsh is required')
 class PreviewPTY(unittest.TestCase):
     def shell(self, config='', after_config='', terminal='', terminal_type='xterm-256color'):
@@ -215,69 +210,6 @@ class PreviewPTY(unittest.TestCase):
         start = len(term.output)
         term.send('cat bundle-')
         term.wait_text('Type = gzip', start)
-
-    @unittest.skipUnless(shutil.which('git') and shutil.which('delta'), 'git and delta are required')
-    def test_real_git_delta_preview(self):
-        term = self.shell('''[preview]
-enabled = true
-min_height = 10
-adaptive_size = false
-''' + generated_git_provider())
-        def git(*args):
-            subprocess.run(['git', *args], cwd=term.home, check=True, capture_output=True)
-        git('init', '-q')
-        git('config', 'user.name', 'Preview Test')
-        git('config', 'user.email', 'preview@example.invalid')
-        git('config', 'delta.file-modified-label', 'DELTA_FORMATTED')
-        git('config', 'delta.file-style', 'blue')
-        file = term.home / 'pick-change.txt'
-        file.write_text('old marker\n')
-        git('add', '--', file.name)
-        git('commit', '-qm', 'base')
-        file.write_text('NEW_DELTA_MARKER\n')
-        start = len(term.output)
-        term.send('git add pick-')
-        term.wait_text('DELTA_FORMATTED', start)
-        term.wait_text('old marker', start)
-        term.send(b'\x1b[6~')
-        term.wait_text('NEW_DELTA_MARKER', start)
-
-    @unittest.skipUnless(shutil.which('git'), 'git is required')
-    def test_external_git_provider_compares_only_supported_sources(self):
-        provider = re.sub(r'(?m)^formatter = .*\n', '', generated_git_provider())
-        term = self.shell('[preview]\nenabled = true\nadaptive_size = false\nmin_height = 12\n' + provider)
-
-        def git(*args):
-            subprocess.run(['git', *args], cwd=term.home, check=True, capture_output=True)
-
-        git('init', '-q')
-        git('config', 'user.name', 'Preview Test')
-        git('config', 'user.email', 'preview@example.invalid')
-        file = term.home / 'pick changes.txt'
-        staged = term.home / 'staged only.txt'
-        file.write_text('HEAD_MARKER\n')
-        staged.write_text('STAGED_BASE\n')
-        git('add', '--', file.name, staged.name)
-        git('commit', '-qm', 'base')
-        file.write_text('INDEX_MARKER\n')
-        staged.write_text('STAGED_MARKER\n')
-        git('add', '--', file.name, staged.name)
-        file.write_text('WORKTREE_MARKER\n')
-        (term.home / 'untracked file.txt').write_text('UNTRACKED_MARKER\n')
-
-        for command, marker, absent in [
-            ('git diff -- pick', '-INDEX_MARKER', 'HEAD_MARKER'),
-            ('git diff --cached -- pick', '-HEAD_MARKER', 'WORKTREE_MARKER'),
-            ('git diff --cached -- staged', '+STAGED_MARKER', 'No changes to preview'),
-            ('git diff HEAD -- pick', ' 1 WORKTREE_MARKER', 'INDEX_MARKER'),
-            ('git add untracked', '+UNTRACKED_MARKER', 'No changes to preview'),
-        ]:
-            with self.subTest(command=command):
-                start = len(term.output)
-                term.send(command)
-                term.wait_text(marker, start)
-                self.assertNotIn(absent.encode(), term.plain(start))
-                term.send(b'\x03')
 
     def test_disabled_preserves_popup_and_does_not_execute_backend(self):
         term = self.shell(
@@ -598,28 +530,6 @@ class PreviewScreen(unittest.TestCase):
         self.wait(lambda s: 'RIGHT_PROMPT' in s)
         if command:
             self.tmux('send-keys', '-t', 'test:0.0', '-l', command)
-
-    @unittest.skipUnless(shutil.which('git') and shutil.which('delta'), 'git and delta are required')
-    def test_git_delta_expands_to_wide_preview(self):
-        def git(*args):
-            subprocess.run(['git', *args], cwd=self.home, check=True, capture_output=True)
-        git('init', '-q')
-        git('config', 'user.name', 'Preview Test')
-        git('config', 'user.email', 'preview@example.invalid')
-        file = self.home / 'change-git.txt'
-        file.write_text('OLD_GIT_MARKER\n')
-        git('add', '--', file.name)
-        git('commit', '-qm', 'base')
-        file.write_text('NEW_GIT_MARKER\n')
-        self.start_popup('[preview]\nenabled = true\nadaptive_size = false\nmin_height = 10\n' + generated_git_provider(),
-                         cols=180, command='git add change-')
-        self.wait(lambda s: self.frame(s, 'change-git.txt') and 'OLD_GIT_MARKER' in s)
-        position = self.terminal_position()
-        self.tmux('send-keys', '-t', 'test:0.0', 'M-z')
-        self.wait(lambda s: (frame := self.frame(s, 'change-git.txt')) and frame[3] >= 80)
-        self.tmux('send-keys', '-t', 'test:0.0', 'NPage')
-        self.wait(lambda s: 'NEW_GIT_MARKER' in s)
-        self.assertEqual(self.terminal_position(), position)
 
     def test_inline_respects_the_menu_width_floor(self):
         self.start_popup("""[ui]

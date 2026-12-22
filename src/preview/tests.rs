@@ -37,7 +37,6 @@ fn request(path: PathBuf) -> Request {
         search_path: None,
         viewport: (32, 10),
         classify_only: false,
-        git_mode: None,
     }
 }
 
@@ -264,29 +263,6 @@ fn external_argv_and_shell_keep_unicode_and_metacharacters_as_data() {
         script = 'printf "%s:%sx%s:%s" "$LIG_PREVIEW_FILE" "$LIG_PREVIEW_WIDTH" "$LIG_PREVIEW_HEIGHT" "$LIG_PREVIEW_EXT"'
     "#).unwrap().preview;
     assert_eq!(text(&read(&request, &cfg)), format!("{}:32x10:txt", request.path.display()));
-}
-
-#[cfg(unix)]
-#[test]
-fn git_formatter_uses_provider_stdout_and_falls_back_on_error() {
-    let dir = Fixture::new();
-    let mut request = request(dir.0.join("selected path.txt"));
-    request.git_mode = Some("staged");
-    let mut config = crate::config::Config::parse(
-        r#"
-        [preview.git]
-        backend = "command"
-        command = ["printf", "raw %s", "{git_mode}"]
-        formatter = ["sh", "-c", "printf 'formatted at %s: ' \"$1\"; cat", "_", "{width}"]
-        "#,
-    )
-    .unwrap()
-    .preview;
-    assert_eq!(text(&read(&request, &config)), "formatted at 32: raw staged");
-    for formatter in [vec!["lig-test-missing-formatter"], vec!["sh", "-c", "printf partial; exit 1"], vec!["true"]] {
-        config.git.formatter = formatter.into_iter().map(String::from).collect();
-        assert_eq!(text(&read(&request, &config)), "raw staged");
-    }
 }
 
 #[cfg(unix)]

@@ -14,19 +14,17 @@ pub struct Arguments<'a> {
     pub height: u16,
     pub max_lines: usize,
     pub extension: &'a str,
-    pub git_mode: Option<&'static str>,
     pub force_symbols: bool,
 }
 
 impl Arguments<'_> {
-    fn values(&self) -> [(&'static str, &'static str, OsString); 6] {
+    fn values(&self) -> [(&'static str, &'static str, OsString); 5] {
         [
             ("{file}", "LIG_PREVIEW_FILE", self.file.as_os_str().into()),
             ("{width}", "LIG_PREVIEW_WIDTH", self.width.to_string().into()),
             ("{height}", "LIG_PREVIEW_HEIGHT", self.height.to_string().into()),
             ("{max_lines}", "LIG_PREVIEW_MAX_LINES", self.max_lines.to_string().into()),
             ("{extension}", "LIG_PREVIEW_EXT", self.extension.into()),
-            ("{git_mode}", "LIG_PREVIEW_GIT_MODE", self.git_mode.unwrap_or_default().into()),
         ]
     }
 }
