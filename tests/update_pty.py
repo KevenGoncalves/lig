@@ -291,6 +291,15 @@ sleep 5
         self.assertEqual(self.api_calls(), 0)
         self.assertEqual(self.read_state()['available'], NEW)
 
+    def test_an_unknown_mode_neither_checks_nor_asks(self):
+        self.config('[update]\nmode = "none"\n')
+        self.found(NEW, checked=1)
+        self.start()
+        self.assertTrue(self.read_until(b'up> '), self.output)
+        self.assertNotIn(PROMPT, self.output)
+        time.sleep(1)
+        self.assertEqual(self.api_calls(), 0)
+
     def test_days_sets_how_often(self):
         self.config('[update]\nmode = "prompt"\ndays = 30\n')
         self.found(None, checked=int(time.time()) - 8 * 24 * 3600)

@@ -47,13 +47,15 @@ fn settings() -> Update {
     Config::parse(&text).map(|c| c.update).unwrap_or_default()
 }
 
-/// Whether to check at all: not when it's off, in a development build, in CI, or for a lig from
-/// Nix (whose store can't be written to, and whose updates come with the flake or channel).
+/// Whether to check at all: not in a development build or in CI, nor when it isn't [`wanted`].
 fn enabled(settings: &Update, exe: &Path) -> bool {
-    settings.mode != "off"
-        && !cfg!(debug_assertions)
-        && std::env::var_os("CI").is_none()
-        && !exe.starts_with("/nix/store")
+    !cfg!(debug_assertions) && std::env::var_os("CI").is_none() && wanted(settings, exe)
+}
+
+/// Not when it's off (or set to anything unknown), or for a lig from Nix (whose store can't be written to, and whose updates
+/// come with the flake or channel).
+fn wanted(settings: &Update, exe: &Path) -> bool {
+    matches!(settings.mode.as_str(), "prompt" | "reminder") && !exe.starts_with("/nix/store")
 }
 
 fn this_exe() -> Option<PathBuf> {
@@ -244,14 +246,16 @@ mod tests {
     }
 
     #[test]
-    fn off_nix_and_dev_builds_dont_check() {
+    fn off_and_nix_dont_check() {
         let on = Update { mode: "prompt".into(), ..Update::default() };
         let off = Update { mode: "off".into(), ..Update::default() };
         let home = Path::new("/home/me/.local/bin/lig");
-        assert!(!enabled(&off, home));
-        assert!(!enabled(&on, Path::new("/nix/store/abc-lig/bin/lig")));
-        // Tests are a development build.
-        assert!(!enabled(&on, home));
+        assert!(wanted(&on, home));
+        assert!(!wanted(&off, home));
+        for unknown in ["none", "remind", "Prompt", ""] {
+            assert!(!wanted(&Update { mode: unknown.into(), ..Update::default() }, home), "{unknown:?}");
+        }
+        assert!(!wanted(&on, Path::new("/nix/store/abc-lig/bin/lig")));
     }
 
     #[test]
