@@ -495,6 +495,7 @@ Thanks to the contributors:
 - [@rrittste](https://github.com/rrittste)
 - [@techwizrd](https://github.com/techwizrd)
 - [@thomasaarholt](https://github.com/thomasaarholt)
+- [@tibuntu](https://github.com/tibuntu)
 - [@vishudhshah](https://github.com/vishudhshah)
 - [@WWW4R4E](https://github.com/WWW4R4E)
 - [@xnmp](https://github.com/xnmp)
