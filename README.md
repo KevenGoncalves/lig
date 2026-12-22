@@ -421,14 +421,14 @@ its own: with `alias ls=eza`, an `ls.toml` makes `ls` complete from it and `eza`
 
 - **Update**: `lig update` installs the latest release (`--check` only looks). A Lig from a
   package manager updates there, and `lig update` tells you how. Open tabs keep their version.
+  In nu, run `lig install nu` again afterwards (by hand: write the two files again), as its
+  integration is a copy.
 - **Automatic check**: off unless you turn it on, with `mode = "prompt"` in `[update]`. Then,
   once a week, Lig looks for a new release in the background; the next terminal you open asks
   `Update now? [Y/n]` before its shell starts (Enter or `y` installs it, and that terminal
   goes on with the new version). After a no, it asks again at the next check. A Lig from a
   package manager only tells you, as does `mode = "reminder"`; `days` sets how often. Not
   for Nix.
-  In nu, run `lig install nu` again afterwards (by hand: write the two files again), as its
-  integration is a copy.
 - **Skip it once**: `LIG_DISABLE=1 zsh`.
 - **Remove**: `lig uninstall` (or `lig uninstall <shell>`), before removing a packaged Lig.
 

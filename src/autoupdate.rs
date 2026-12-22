@@ -1,3 +1,6 @@
+//! The automatic update check (`[update]`): `lig shell` looks for a new release in the
+//! background, and the next terminal opened asks about it, or only tells, before its shell starts.
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
