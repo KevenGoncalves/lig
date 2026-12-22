@@ -11,7 +11,7 @@ const CURRENT: &str = env!("CARGO_PKG_VERSION");
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct State {
-    /// When the last check started, in seconds since the epoch.
+    /// When the last check was made, in seconds since the epoch.
     checked: u64,
     /// A newer release the check found that no terminal has asked about yet.
     available: Option<String>,
@@ -66,6 +66,12 @@ fn newer(version: &str) -> bool {
     crate::version_key(version) > crate::version_key(CURRENT)
 }
 
+/// What `checked` says while a check runs: the next one is due in ten minutes, not in `days`, so
+/// a terminal closed before the answer came doesn't put it off.
+fn started(days: u64, now: u64) -> u64 {
+    now.saturating_sub(days.saturating_mul(24 * 3600)).saturating_add(600)
+}
+
 /// Whether a check is due, `days` after the last one.
 fn due(state: &State, days: u64, now: u64) -> bool {
     now.saturating_sub(state.checked) >= days.saturating_mul(24 * 3600)
@@ -85,7 +91,7 @@ pub fn check_in_background() {
     }
     std::thread::spawn(move || {
         // Taken first, so terminals opened during the lookup don't look too.
-        save(&path, &State { checked: now(), ..load(&path) });
+        save(&path, &State { checked: started(settings.days, now()), ..load(&path) });
         match crate::latest_release() {
             Ok((_, latest)) => {
                 crate::log(&format!("update: the latest release is {latest}"));
@@ -224,6 +230,14 @@ mod tests {
         assert!(due(&State::default(), 7, 10 * day), "never checked");
         assert!(due(&state, 0, 10 * day), "days = 0 checks every time");
         assert!(!due(&state, u64::MAX, 20 * day));
+    }
+
+    #[test]
+    fn a_check_cut_short_is_due_again_soon() {
+        let now = 100 * 24 * 3600;
+        let state = State { checked: started(7, now), available: None };
+        assert!(!due(&state, 7, now + 599));
+        assert!(due(&state, 7, now + 600));
     }
 
     #[test]

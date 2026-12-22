@@ -183,6 +183,16 @@ sleep 5
         # The check gives its turn back: not marked as done.
         self.assertTrue(self.wait_for(lambda: self.read_state() == {'checked': 0, 'available': None}))
 
+    def test_a_terminal_closed_during_the_check_doesnt_put_it_off(self):
+        curl = self.dir / 'fake' / 'curl'
+        curl.write_text(curl.read_text().replace('#!/bin/sh\n', '#!/bin/sh\nsleep 5\n', 1))
+        self.start()
+        self.assertTrue(self.read_until(b'up> '), self.output)
+        self.assertTrue(self.wait_for(lambda: self.read_state()['checked'] > 0))
+        self.stop()
+        # Due again within the hour, not in a week.
+        self.assertLess(self.read_state()['checked'], time.time() - 7 * 24 * 3600 + 3600)
+
     # The question
 
     def test_no_skips_it_and_starts_this_lig(self):
