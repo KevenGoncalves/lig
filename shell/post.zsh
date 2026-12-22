@@ -290,6 +290,10 @@ if [[ -o interactive && -z "$LIG_DISABLE" && -n "$LIG_TTY" && "$LIG_TTY" == "$TT
     builtin unset LIG_GHOSTTY
     if (( ! ${+_ghostty_state} )) && [[ -r $GHOSTTY_RESOURCES_DIR/shell-integration/zsh/ghostty-integration ]]; then
       builtin source "$GHOSTTY_RESOURCES_DIR/shell-integration/zsh/ghostty-integration"
+      # Loaded from .zshenv, as Ghostty does, its hook would run before the theme's: here it comes
+      # last, so it marks the theme's PS1 at each newline, and breaks a PS1 (powerlevel10k's)
+      # with newlines inside its ${…} expansions. Run it right after _lig_precmd instead.
+      precmd_functions=(_lig_precmd _ghostty_deferred_init ${precmd_functions:#(_lig_precmd|_ghostty_deferred_init)})
     fi
   fi
 fi
