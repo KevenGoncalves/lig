@@ -2,7 +2,6 @@
 pub(crate) mod config;
 mod content;
 mod external;
-mod graphics;
 pub(crate) mod layout;
 pub(crate) mod menu;
 pub(crate) mod mouse;
@@ -11,32 +10,6 @@ mod routing {
     use std::path::Path;
 
     use super::config::{Config, Engine};
-    use super::{content::Text, graphics::Graphics};
-
-    #[derive(Debug)]
-    pub enum Content {
-        Text(Text),
-        Graphics(Graphics),
-    }
-
-    impl Content {
-        pub fn weight(&self) -> usize {
-            match self {
-                Self::Text(text) => text.weight(),
-                Self::Graphics(image) => {
-                    image.bytes.capacity() + image.kitty_ids.capacity() * std::mem::size_of::<u32>()
-                }
-            }
-        }
-
-        pub fn lines(&self) -> usize {
-            match self {
-                Self::Text(text) => text.lines.len(),
-                Self::Graphics(image) => usize::from(image.height),
-            }
-        }
-    }
-
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Category {
         Text,
@@ -207,7 +180,7 @@ use crossbeam_channel::{Receiver, Sender};
 
 pub use config::Config;
 use config::{Backend, Output};
-pub(crate) use routing::Content;
+use content::Text;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
@@ -226,7 +199,7 @@ impl Request {
 
 #[derive(Debug)]
 pub struct Document {
-    pub(crate) content: Content,
+    pub(crate) text: Text,
     text_width: u16,
     pub(crate) file_text: bool,
     pub(crate) height_zoom: bool,
@@ -237,22 +210,13 @@ impl Document {
         self.file_text
     }
 
-    fn new(mut content: Content) -> Self {
-        let text_width = match &mut content {
-            Content::Text(text) => {
-                text.trim_blank_tail();
-                render::text_width(text)
-            }
-            Content::Graphics(_) => 0,
-        };
-        Self { content, text_width, file_text: false, height_zoom: true }
+    fn new(mut text: Text) -> Self {
+        text.trim_blank_tail();
+        Self { text_width: render::text_width(&text), text, file_text: false, height_zoom: true }
     }
 
-    pub(crate) fn width(&self, _ui: &crate::config::Ui) -> u16 {
-        match &self.content {
-            Content::Graphics(image) => image.width,
-            _ => self.text_width,
-        }
+    pub(crate) fn width(&self) -> u16 {
+        self.text_width
     }
 }
 
@@ -319,7 +283,7 @@ impl Cache {
     }
 
     fn insert(&mut self, key: Key, document: Arc<Document>, expires: Option<Instant>) {
-        let weight = document.content.weight() + 512;
+        let weight = document.text.weight() + 512;
         if self.limit == 0 || weight > CACHE_BUDGET {
             return;
         }
@@ -395,7 +359,7 @@ impl Drop for Worker {
 }
 
 fn load(request: &Request, config: &Config, cache: &mut Cache, cancelled: &dyn Fn() -> bool) -> Arc<Document> {
-    let plain = |text| Arc::new(Document::new(Content::Text(content::Text::plain(text, config.text.max_lines))));
+    let plain = |text| Arc::new(Document::new(Text::plain(text, config.text.max_lines)));
     let Ok(meta) = request.path.metadata() else {
         return plain("Preview unavailable");
     };
@@ -411,9 +375,9 @@ fn load(request: &Request, config: &Config, cache: &mut Cache, cancelled: &dyn F
     let ext = if directory { String::new() } else { routing::extension(&request.path) };
     let category = routing::category(&ext, directory);
     let engine = routing::engine(config, &ext, category);
-    let file_text = category == routing::Category::Text && engine.output != Output::Graphics;
+    let file_text = category == routing::Category::Text;
     if request.classify_only {
-        let mut document = Document::new(Content::Text(content::Text::plain("", 1)));
+        let mut document = Document::new(Text::plain("", 1));
         document.file_text = file_text;
         return Arc::new(document);
     }
@@ -424,56 +388,29 @@ fn load(request: &Request, config: &Config, cache: &mut Cache, cancelled: &dyn F
     let result = if engine.backend == Backend::Native {
         Err(anyhow::anyhow!("no external preview provider configured"))
     } else {
-        let (width, height) = if engine.output == Output::Graphics {
-            (request.viewport.0.saturating_sub(1).max(1), request.viewport.1.saturating_sub(1).max(1))
-        } else {
-            request.viewport
-        };
         let args = external::Arguments {
             file: &request.path,
             cwd: &request.cwd,
             search_path: request.search_path.as_deref(),
-            width,
-            height,
+            width: request.viewport.0,
+            height: request.viewport.1,
             extension: &ext,
             max_lines: engine.max_lines,
-            force_symbols: false,
         };
-        let run = |arguments: &external::Arguments<'_>| {
-            external::command(engine, arguments).and_then(|command| {
-                let limit = if engine.output == Output::Graphics && !arguments.force_symbols {
-                    config.graphics_max_bytes
-                } else {
-                    config.max_bytes
-                };
+        external::command(engine, &args)
+            .and_then(|command| {
                 let timeout = Duration::from_millis(config.timeout_ms);
-                external::run(command, None, limit, timeout, cancelled)
+                external::run(command, None, config.max_bytes, timeout, cancelled)
             })
-        };
-        let decode = |bytes: Vec<u8>| {
-            let content = match engine.output {
-                Output::Plain | Output::Ansi => {
-                    content::external(&bytes, engine.max_lines, engine.output == Output::Ansi).map(Content::Text)
-                }
-                Output::Graphics => graphics::extract(&bytes, width, height)
-                    .map(Content::Graphics)
-                    .or_else(|| content::external(&bytes, engine.max_lines, true).map(Content::Text)),
-            };
-            content.ok_or_else(|| anyhow::anyhow!("no usable preview output"))
-        };
-        let run_and_decode = |arguments: &external::Arguments<'_>| run(arguments).and_then(decode);
-        run_and_decode(&args).or_else(|first| {
-            if engine.output != Output::Graphics || cancelled() {
-                Err(first)
-            } else {
-                run_and_decode(&external::Arguments { force_symbols: true, ..args })
-            }
-        })
+            .and_then(|bytes| {
+                content::external(&bytes, engine.max_lines, engine.output == Output::Ansi)
+                    .ok_or_else(|| anyhow::anyhow!("no usable preview output"))
+            })
     };
 
     let document = match result {
-        Ok(content) => {
-            let mut document = Document::new(content);
+        Ok(text) => {
+            let mut document = Document::new(text);
             document.file_text = file_text;
             document.height_zoom = !file_text;
             Arc::new(document)

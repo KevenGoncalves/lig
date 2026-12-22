@@ -1274,17 +1274,6 @@ else exec sed -n '1,500p' "$LIG_PREVIEW_FILE"; fi
 max_lines = 500
 output = "ansi"
 
-[preview.image]
-backend = "shell"
-interpreter = "sh"
-script = '''
-set --
-if [ "${LIG_PREVIEW_FORCE_SYMBOLS:-0}" = 1 ] || [ -n "${TMUX:-}${STY:-}" ]; then set -- --format=symbols; fi
-case "${TERM:-}" in tmux*|screen*) set -- --format=symbols ;; esac
-exec chafa "$@" --probe=off --animate=off --size="${LIG_PREVIEW_WIDTH}x${LIG_PREVIEW_HEIGHT}" --view-size="${LIG_PREVIEW_WIDTH}x${LIG_PREVIEW_HEIGHT}" --margin-bottom=0 --margin-right=0 --relative=off -- "$LIG_PREVIEW_FILE"
-'''
-output = "graphics"
-
 [preview.media]
 backend = "shell"
 interpreter = "sh"
@@ -1353,17 +1342,6 @@ else { Get-Content -LiteralPath $env:LIG_PREVIEW_FILE -TotalCount 500 }
 '''
 max_lines = 500
 output = "ansi"
-
-[preview.image]
-backend = "shell"
-interpreter = "powershell.exe"
-script = '''
-$tool = Get-Command chafa -CommandType Application -ErrorAction SilentlyContinue; if (-not $tool) { exit 1 }
-$opts = @(); if ($env:LIG_PREVIEW_FORCE_SYMBOLS -eq '1' -or $env:TMUX -or $env:STY -or $env:TERM -match '^(screen|tmux)') { $opts += '--format=symbols' }
-& $tool.Source @opts --probe=off --animate=off --size="$($env:LIG_PREVIEW_WIDTH)x$($env:LIG_PREVIEW_HEIGHT)" --view-size="$($env:LIG_PREVIEW_WIDTH)x$($env:LIG_PREVIEW_HEIGHT)" --margin-bottom=0 --margin-right=0 --relative=off -- $env:LIG_PREVIEW_FILE
-if ($LASTEXITCODE -ne 0) { exit 1 }
-'''
-output = "graphics"
 
 [preview.media]
 backend = "shell"
@@ -1592,7 +1570,6 @@ mod shell_tests {
             for (name, engine) in [
                 ("directory", &cfg.preview.directory),
                 ("text", &cfg.preview.text),
-                ("image", &cfg.preview.image),
                 ("media", &cfg.preview.media),
                 ("archive", &cfg.preview.archive),
             ] {
@@ -1602,7 +1579,6 @@ mod shell_tests {
                 assert!(script.lines().filter(|line| !line.trim().is_empty()).count() <= 5, "{name}: {script}");
                 assert!(script.contains("LIG_PREVIEW_FILE"), "{name}");
             }
-            assert_eq!(cfg.preview.image.output, preview::config::Output::Graphics);
         }
 
         // The commented color/icon examples remain valid when uncommented.

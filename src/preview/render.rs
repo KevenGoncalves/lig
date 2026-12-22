@@ -12,7 +12,6 @@ use crate::{
 use super::{
     content::{Color, Style, Text, clip},
     layout::Placement,
-    routing::Content,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -148,7 +147,7 @@ pub fn draw(
     out: &mut Vec<u8>,
     ui: &Ui,
     placement: Placement,
-    document: Option<&Content>,
+    document: Option<&Text>,
     title: &str,
     scroll: usize,
     options: Options,
@@ -203,8 +202,7 @@ pub fn draw(
             0
         } else {
             match document {
-                Some(Content::Text(doc)) => text_row(out, doc, scroll + row, w, &t, colors, fade),
-                Some(Content::Graphics(_)) => 0,
+                Some(doc) => text_row(out, doc, scroll + row, w, &t, colors, fade),
                 None if row == 0 => {
                     const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
                     let label = format!("{} Loading preview…", SPINNER[usize::from(loading_frame) % SPINNER.len()]);
@@ -218,7 +216,7 @@ pub fn draw(
         let _ = write!(out, "\x1b[0;{}m{}", t.bg, " ".repeat(w - used));
         if framed {
             let track = if document.is_some_and(|doc| {
-                let lines = doc.lines();
+                let lines = doc.lines.len();
                 lines > h && row >= scroll * h / lines && row < scroll * h / lines + (h * h / lines).max(1)
             }) {
                 "┃"
@@ -232,19 +230,6 @@ pub fn draw(
     if framed {
         let _ = write!(out, "\x1b[{};{}H{edge}{bl}{}{br}\x1b[0m", r.row + r.height + 1, frame.col + 1, "─".repeat(w));
     }
-    if let Some(Content::Graphics(image)) = document
-        && image.width <= r.width
-        && image.height <= r.height
-    {
-        out.extend_from_slice(b"\x1b[s");
-        let _ = write!(out, "\x1b[{};{}H", r.row + 1, r.col + 1);
-        out.extend_from_slice(&image.bytes);
-        out.extend_from_slice(b"\x1b[u");
-    }
-}
-
-pub fn clear_graphics(ids: &[u32], out: &mut Vec<u8>) {
-    super::graphics::clear_ids(ids, out);
 }
 
 pub struct Options {
@@ -274,40 +259,15 @@ fn text_row(out: &mut Vec<u8>, doc: &Text, line: usize, width: usize, t: &Theme,
 
 #[cfg(test)]
 mod tests {
-    use super::super::{content::Text, layout::Position};
+    use super::super::layout::Position;
     use super::*;
     use crate::{config::Ui, popup::Rect};
-
-    #[test]
-    fn graphics_are_emitted_only_when_they_fit_the_actual_frame() {
-        for input in [
-            b"\x1b_Ga=T,c=4,r=2;AAAA\x1b\\".as_slice(),
-            b"\x1b]1337;File=inline=1;width=4;height=2:AAAA\x07".as_slice(),
-        ] {
-            let image = super::super::graphics::extract(input, 10, 10).unwrap();
-            let content = Content::Graphics(image);
-            for (width, height, fits) in [(6, 4, true), (5, 4, false), (6, 3, false)] {
-                let placement = Placement { frame: Rect { row: 0, col: 0, height, width }, position: Position::Right };
-                let mut bytes = Vec::new();
-                draw(
-                    &mut bytes,
-                    &Ui::default(),
-                    placement,
-                    Some(&content),
-                    "image",
-                    0,
-                    Options { colors: Colors::Rgb, title_icon: None, loading_frame: 0, animation: None },
-                );
-                assert_eq!(bytes.windows(2).any(|w| w == b"\x1b_" || w == b"\x1b]"), fits);
-            }
-        }
-    }
 
     #[test]
     fn native_rows_use_existing_theme_and_clip_wide_text() {
         let mut bytes = Vec::new();
         let placement = Placement { frame: Rect { row: 1, col: 3, height: 4, width: 8 }, position: Position::Right };
-        let content = Content::Text(Text::plain("a界界界\x1b[99H\nZ", 5));
+        let content = Text::plain("a界界界\x1b[99H\nZ", 5);
         draw(
             &mut bytes,
             &Ui::default(),
@@ -356,7 +316,7 @@ mod tests {
     fn reveal_starts_with_blank_content_and_completes_after_four_steps() {
         let mut bytes = Vec::new();
         let placement = Placement { frame: Rect { row: 0, col: 0, height: 4, width: 20 }, position: Position::Right };
-        let content = Content::Text(Text::plain("visible", 1));
+        let content = Text::plain("visible", 1);
         draw(
             &mut bytes,
             &Ui::default(),

@@ -14,7 +14,6 @@ pub struct Arguments<'a> {
     pub height: u16,
     pub max_lines: usize,
     pub extension: &'a str,
-    pub force_symbols: bool,
 }
 
 impl Arguments<'_> {
@@ -86,7 +85,6 @@ fn environment(mut command: Command, arguments: &Arguments<'_>) -> Command {
         command.env("PATH", path);
     }
     command.envs(arguments.values().into_iter().map(|(_, key, value)| (key, value)));
-    command.env("LIG_PREVIEW_FORCE_SYMBOLS", if arguments.force_symbols { "1" } else { "0" });
     command
 }
 

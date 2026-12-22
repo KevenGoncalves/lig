@@ -45,8 +45,6 @@ pub enum Output {
     Plain,
     #[default]
     Ansi,
-    /// Keep terminal image protocol sequences from a trusted external provider.
-    Graphics,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -132,7 +130,6 @@ pub struct Config {
     pub adaptive_size: bool,
     pub scroll_step: usize,
     pub max_bytes: usize,
-    pub graphics_max_bytes: usize,
     pub timeout_ms: u64,
     pub cache_entries: usize,
     #[serde(rename = "preserve_completion", skip_serializing)]
@@ -163,7 +160,6 @@ impl Default for Config {
             adaptive_size: true,
             scroll_step: 3,
             max_bytes: 262_144,
-            graphics_max_bytes: 4 * 1024 * 1024,
             timeout_ms: 2000,
             cache_entries: 16,
             legacy_preserve_completion: true,
@@ -188,9 +184,6 @@ impl Config {
         }
         if !(1..=1_048_576).contains(&self.max_bytes) {
             return Err("preview.max_bytes must be 1–1048576".into());
-        }
-        if !(1..=16_777_216).contains(&self.graphics_max_bytes) {
-            return Err("preview.graphics_max_bytes must be 1–16777216".into());
         }
         if !(1..=30_000).contains(&self.timeout_ms) || self.cache_entries > 64 {
             return Err("preview.timeout_ms must be 1–30000 and cache_entries must be 0–64".into());

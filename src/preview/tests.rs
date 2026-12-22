@@ -45,8 +45,8 @@ fn read(request: &Request, config: &Config) -> Arc<Document> {
 }
 
 fn text(doc: &Document) -> String {
-    let Content::Text(doc) = &doc.content else { panic!("expected text") };
-    doc.lines
+    doc.text
+        .lines
         .iter()
         .map(|line| line.iter().map(|span| span.text.as_str()).collect::<String>())
         .collect::<Vec<_>>()
@@ -107,8 +107,6 @@ fn configuration_is_opt_in_validated_and_resolves_rules() {
         "[preview.keys]\nresize_floating = 'alt-z'",
         "[preview.keys]\ntoggle_layout = 'alt-f'",
         "[preview]\nmax_bytes = 0",
-        "[preview]\ngraphics_max_bytes = 0",
-        "[preview]\ngraphics_max_bytes = 16777217",
         "[preview]\nmax_lines = 2",
         "[preview]\nposition = 'auto'",
         "[preview]\nstart_hidden = true",

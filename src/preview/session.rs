@@ -81,7 +81,6 @@ pub(super) struct State {
     // Available areas for rendering. viewport() fits the frame for painting.
     placement: Option<Placement>,
     drawn: Option<Placement>,
-    drawn_kitty_ids: Vec<u32>,
     paint: bool,
     colors: render::Colors,
     mouse: mouse::ModeGuard,
@@ -139,7 +138,6 @@ impl State {
             scroll: 0,
             placement: None,
             drawn: None,
-            drawn_kitty_ids: Vec::new(),
             paint: false,
             colors: render::Colors::terminal(),
             mouse: mouse::ModeGuard::default(),
@@ -234,25 +232,25 @@ impl State {
         self.paint = true;
     }
 
-    fn viewport(&self, config: &preview::Config, ui: &crate::config::Ui) -> Option<Placement> {
+    fn viewport(&self, config: &preview::Config) -> Option<Placement> {
         let placement = self.placement?;
         self.request.as_ref()?;
         if !config.adaptive_size || placement.expanded() {
             return Some(placement);
         }
-        let width = self.doc.as_ref().map_or(16, |doc| doc.width(ui));
+        let width = self.doc.as_ref().map_or(16, |doc| doc.width());
         Some(placement.fit_width(width))
     }
 
-    fn scroll(&mut self, down: bool, page: bool, config: &preview::Config, ui: &crate::config::Ui) -> bool {
-        let Some(viewport) = self.viewport(config, ui).filter(|placement| self.drawn == Some(*placement)) else {
+    fn scroll(&mut self, down: bool, page: bool, config: &preview::Config) -> bool {
+        let Some(viewport) = self.viewport(config).filter(|placement| self.drawn == Some(*placement)) else {
             return false;
         };
         let Some(doc) = self.doc.as_deref() else { return true };
         let height = usize::from(viewport.content().height);
         let step = if page { height.saturating_sub(1).max(1) } else { config.scroll_step };
         let scroll = if down {
-            self.scroll.saturating_add(step).min(doc.content.lines().saturating_sub(height))
+            self.scroll.saturating_add(step).min(doc.text.lines.len().saturating_sub(height))
         } else {
             self.scroll.saturating_sub(step)
         };
@@ -483,7 +481,7 @@ impl Session {
                     if self.popup_open()
                         && let Some(preview) = self.preview.as_mut().filter(|p| p.mouse.enabled())
                         && let Some(down) = preview.drawn.and_then(|place| report.scroll(place.content()))
-                        && preview.scroll(down, false, &self.cfg.preview, &self.cfg.ui)
+                        && preview.scroll(down, false, &self.cfg.preview)
                     {
                         self.mark_dirty();
                     }
@@ -564,7 +562,6 @@ impl Session {
                 matches!(action, Input::Down | Input::PageDown),
                 matches!(action, Input::PageUp | Input::PageDown),
                 &self.cfg.preview,
-                &self.cfg.ui,
             ),
         }
     }
@@ -584,7 +581,7 @@ impl Session {
             }
             if preview.placement.is_some_and(|pane| !pane.expanded()) {
                 // A width-sensitive backend may return shorter lines on a narrower viewport.
-                preview.preferred_columns = preview.preferred_columns.max(result.width(&self.cfg.ui).saturating_add(2));
+                preview.preferred_columns = preview.preferred_columns.max(result.width().saturating_add(2));
             }
             preview.refresh_at = Some(Instant::now() + REFRESH);
             if preview.doc.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &result)) {
@@ -782,7 +779,7 @@ impl Session {
                 if available >= menu.minimum_height() { menu.rect.height.min(available) } else { menu.rect.height };
             let doc = preview.request.as_ref().filter(|old| old.same_source(&request)).and(preview.doc.as_deref());
             // Until the content arrives, fit alongside the menu without scrolling for the preview minimum.
-            let short = doc.is_none_or(|doc| doc.content.lines() + 2 <= usize::from(menu.rect.height));
+            let short = doc.is_none_or(|doc| doc.text.lines.len() + 2 <= usize::from(menu.rect.height));
             let floor = if short { 0 } else { minimum };
             let preview_height = if tall { config.max_height } else { menu_height.max(floor) };
             // Keep the worker's viewport independent of content fitting, so output cannot resize its own request.
@@ -808,12 +805,7 @@ impl Session {
             menu.rect.height = menu.rect.height.min(band.height());
             menu.rect.row = band.next_to_prompt(menu.rect.height);
             let height = if tall { config.max_height } else { menu.rect.height.max(floor) }.min(band.height());
-            let request_height =
-                if tall || doc.is_some_and(|doc| matches!(doc.content, crate::preview::Content::Graphics(_))) {
-                    height
-                } else {
-                    request_height
-                };
+            let request_height = if tall { height } else { request_height };
             let col = if position == Position::Right { menu.rect.col + menu.rect.width } else { menu.rect.col - width };
             let placement =
                 Placement { frame: Rect { row: band.next_to_prompt(height), col, height, width }, position };
@@ -831,10 +823,8 @@ impl Session {
         let Some(preview) = self.preview.as_mut() else { return };
         preview.set_mouse(false, self.parser.screen(), out);
         let placement = preview.drawn.take();
-        let image_ids = std::mem::take(&mut preview.drawn_kitty_ids);
         if let Some(placement) = placement {
             self.begin_sync(out);
-            render::clear_graphics(&image_ids, out);
             popup::erase(out, self.parser.screen(), placement.frame);
             popup::restore_cursor(out, self.parser.screen());
         }
@@ -843,7 +833,7 @@ impl Session {
     pub(super) fn reconcile_preview(&mut self, out: &mut Vec<u8>) {
         if let Some(state) = &self.preview
             && state.drawn.is_some()
-            && state.drawn != state.viewport(&self.cfg.preview, &self.cfg.ui)
+            && state.drawn != state.viewport(&self.cfg.preview)
         {
             self.erase_preview(out);
         }
@@ -851,22 +841,20 @@ impl Session {
 
     pub(super) fn draw_preview(&mut self, out: &mut Vec<u8>) {
         let Some(preview) = self.preview.as_mut() else { return };
-        let Some(placement) = preview.viewport(&self.cfg.preview, &self.cfg.ui) else {
+        let Some(placement) = preview.viewport(&self.cfg.preview) else {
             self.erase_preview(out);
             return;
         };
         if preview.paint || preview.drawn != Some(placement) {
-            render::clear_graphics(&preview.drawn_kitty_ids, out);
-            preview.drawn_kitty_ids.clear();
             let height = usize::from(placement.content().height);
             if let Some(doc) = preview.doc.as_deref() {
-                preview.scroll = preview.scroll.min(doc.content.lines().saturating_sub(height));
+                preview.scroll = preview.scroll.min(doc.text.lines.len().saturating_sub(height));
             }
             render::draw(
                 out,
                 &self.cfg.ui,
                 placement,
-                preview.doc.as_deref().map(|doc| &doc.content),
+                preview.doc.as_deref().map(|doc| &doc.text),
                 if self.cfg.preview.show_title { &preview.title } else { "" },
                 preview.scroll,
                 render::Options {
@@ -879,9 +867,6 @@ impl Session {
                         .then_some((self.cfg.preview.animation, preview.animation_step())),
                 },
             );
-            if let Some(crate::preview::Content::Graphics(image)) = preview.doc.as_deref().map(|doc| &doc.content) {
-                preview.drawn_kitty_ids.clone_from(&image.kitty_ids);
-            }
             preview.drawn = Some(placement);
             preview.paint = false;
         }
