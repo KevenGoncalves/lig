@@ -3286,6 +3286,11 @@ impl Session {
             // image (which hides a popup drawn there): unknown now (`known_from` keeps this to
             // the rows above the cursor).
             self.unknown_rows = u16::MAX;
+            // Count them now, before more output moves the cursor. After an image the reported
+            // cursor can still be on its last row: that waits for the prompt.
+            if !r.image {
+                self.known_from();
+            }
         }
         self.mark_dirty();
         if !r.held.is_empty() {

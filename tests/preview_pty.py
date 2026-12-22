@@ -725,6 +725,47 @@ min_height = 3
         self.tmux('send-keys', '-t', 'test:0.0', 'Escape')
         self.wait(lambda s: self.frame(s, None) is None and 'cat pick-' in s)
 
+    def test_popup_above_first_prompt_after_startup_resize_with_preview_disabled(self):
+        (self.home / 'config/lig/config.toml').write_text('[preview]\nenabled = false\n')
+        for i in range(12):
+            (self.home / f'pick-extra-{i:02d}').touch()
+        with (self.home / '.zshrc').open('a') as rc:
+            rc.write(r"""
+PROMPT='preview-test> '
+precmd() {
+    [[ ! -e $HOME/startup-ready ]] || return 0
+    : > "$HOME/startup-ready"
+    until [[ -e $HOME/startup-continue ]]; do sleep .02; done
+    printf '\033[31;1H'
+    repeat 34 print -r -- STARTUP_BANNER
+    printf '\033[31;1H'
+}
+""")
+        self.tmux('new-session', '-d', '-x', '52', '-y', '19', '-s', 'test', '-c', str(self.home),
+                  '/bin/sh', '-c', r'printf "\n"; exec "$0" -i', ZSH)
+        self.wait(lambda _: (self.home / 'startup-ready').exists())
+        self.tmux('resize-window', '-t', 'test:0', '-x', '141', '-y', '31')
+        # Let Lig resync with the terminal before Zsh prints the startup banner.
+        self.wait(lambda _: any(
+            'render editing=false' in line and 'size=(31, 141)' in line
+            for log in self.home.rglob('lig.log') for line in log.read_text().splitlines()
+        ))
+        (self.home / 'startup-continue').touch()
+        original = self.wait(lambda s: 'STARTUP_BANNER' in s and 'preview-test>' in s)
+        position = self.terminal_position()
+        self.assertEqual(int(position.split()[0]), 30)
+
+        self.tmux('send-keys', '-t', 'test:0.0', '-l', 'cat pick-')
+        visible = self.wait(lambda s: self.frame(s, None, contains='pick-a.txt'))
+        menu_row, _, menu_height, _ = self.frame(visible, None, contains='pick-a.txt')
+        self.assertLessEqual(menu_row + menu_height, 30)
+        self.assertEqual(self.terminal_position(), position)
+        self.tmux('send-keys', '-t', 'test:0.0', 'Escape')
+        self.wait(lambda s: self.frame(s, None) is None and 'cat pick-' in s)
+        self.tmux('send-keys', '-t', 'test:0.0', 'C-u')
+        self.wait(lambda s: s == original)
+        self.assertEqual(self.terminal_position(), position)
+
     def test_first_toggle_preserves_output_above_lig_start(self):
         with (self.home / 'config/lig/config.toml').open('a') as config:
             config.write('\n[behavior]\ntoggle_only = true\n\n[keys]\ntoggle = ["ctrl-space"]\n')
