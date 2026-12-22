@@ -200,7 +200,9 @@ impl State {
         if !config.adaptive_size || placement.expanded() {
             return Some(placement);
         }
-        let width = self.doc.as_ref().map_or(16, |doc| doc.width());
+        let icon = self.title_icon.as_ref().map_or(0, |(glyph, _)| glyph.width() + 1);
+        let title = if config.show_title { self.title.width() + icon + 3 } else { 0 };
+        let width = self.doc.as_ref().map_or(16, |doc| doc.width()).max(title.min(usize::from(u16::MAX)) as u16);
         Some(placement.fit_width(width))
     }
 

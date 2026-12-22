@@ -498,7 +498,7 @@ adaptive_size = false
 
     def test_full_width_zoom_keeps_icons_and_survives_candidate_changes(self):
         (self.home / 'pick-c').mkdir()
-        (self.home / 'pick-c/FOLDER_CONTENT.txt').touch()
+        (self.home / 'pick-c/x').touch()
         self.start_popup("""[ui]
 icons = "unicode"
 density = "compact"
@@ -511,7 +511,7 @@ enabled = true
 [preview.keys]
 zoom = "alt-x"
 """)
-        self.wait(lambda s: self.frame(s, 'pick-c'))
+        self.wait(lambda s: '▪ pick-c ' in s and self.frame(s, 'pick-c'))
         self.tmux('send-keys', '-t', 'test:0.0', 'Tab')
         compact = self.wait(lambda s: 'MUST_RESTORE_A' in s and self.frame(s))
         before = self.terminal_position()
