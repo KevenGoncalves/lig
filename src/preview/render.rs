@@ -91,11 +91,8 @@ fn basic(code: u8) -> u8 {
     u8::from(code / 36 >= 3) + 2 * u8::from(code / 6 % 6 >= 3) + 4 * u8::from(code % 6 >= 3)
 }
 
-fn style(out: &mut Vec<u8>, colors: Colors, t: &Theme, s: Style, dim: bool) {
+fn style(out: &mut Vec<u8>, colors: Colors, t: &Theme, s: Style) {
     let _ = write!(out, "\x1b[0;{};{}", t.bg, t.fg);
-    if dim {
-        out.extend_from_slice(b";2");
-    }
     for (on, sgr) in [(s.bold, 1), (s.faint, 2), (s.italic, 3), (s.underline, 4), (s.inverse, 7), (s.strike, 9)] {
         if on {
             let _ = write!(out, ";{sgr}");
@@ -152,7 +149,7 @@ pub fn draw(
     scroll: usize,
     options: Options,
 ) {
-    let Options { colors, title_icon, loading_frame, animation } = options;
+    let Options { colors, title_icon, loading_frame } = options;
     let t = theme::resolve(ui);
     let frame = placement.frame;
     let r = placement.content();
@@ -181,37 +178,22 @@ pub fn draw(
         let _ = write!(out, "{fill}{tr}\x1b[0m");
     }
     let h = usize::from(r.height);
-    let reveal_rows =
-        animation.map_or(
-            h,
-            |(effect, step)| {
-                if effect == super::config::Animation::Reveal { h * usize::from(step) / 4 } else { h }
-            },
-        );
-    let fade = animation.is_some_and(|(effect, step)| effect == super::config::Animation::Fade && step < 2);
     for row in 0..h {
         let _ = write!(out, "\x1b[{};{}H", usize::from(r.row) + row + 1, frame.col + 1);
         if framed {
             let _ = write!(out, "{edge}│");
         }
         let _ = write!(out, "\x1b[0;{};{}m", t.bg, t.fg);
-        if fade {
-            out.extend_from_slice(b"\x1b[2m");
-        }
-        let used = if row >= reveal_rows {
-            0
-        } else {
-            match document {
-                Some(doc) => text_row(out, doc, scroll + row, w, &t, colors, fade),
-                None if row == 0 => {
-                    const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-                    let label = format!("{} Loading preview…", SPINNER[usize::from(loading_frame) % SPINNER.len()]);
-                    let (label, used) = clip(&label, w, 0);
-                    out.extend_from_slice(label.as_bytes());
-                    used
-                }
-                None => 0,
+        let used = match document {
+            Some(doc) => text_row(out, doc, scroll + row, w, &t, colors),
+            None if row == 0 => {
+                const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+                let label = format!("{} Loading preview…", SPINNER[usize::from(loading_frame) % SPINNER.len()]);
+                let (label, used) = clip(&label, w, 0);
+                out.extend_from_slice(label.as_bytes());
+                used
             }
+            None => 0,
         };
         let _ = write!(out, "\x1b[0;{}m{}", t.bg, " ".repeat(w - used));
         if framed {
@@ -236,17 +218,16 @@ pub struct Options {
     pub colors: Colors,
     pub title_icon: Option<(String, &'static str)>,
     pub loading_frame: u8,
-    pub animation: Option<(super::config::Animation, u8)>,
 }
 
-fn text_row(out: &mut Vec<u8>, doc: &Text, line: usize, width: usize, t: &Theme, colors: Colors, dim: bool) -> usize {
+fn text_row(out: &mut Vec<u8>, doc: &Text, line: usize, width: usize, t: &Theme, colors: Colors) -> usize {
     let Some(spans) = doc.lines.get(line) else { return 0 };
     let mut used = 0;
     for span in spans {
         let source = span_start(&span.text, used == 0);
         let (text, count) = clip(source, width, used);
         if !text.is_empty() {
-            style(out, colors, t, span.style, dim);
+            style(out, colors, t, span.style);
             out.extend_from_slice(text.as_bytes());
         }
         used += count;
@@ -275,7 +256,7 @@ mod tests {
             Some(&content),
             "file",
             0,
-            Options { colors: Colors::Rgb, title_icon: None, loading_frame: 0, animation: None },
+            Options { colors: Colors::Rgb, title_icon: None, loading_frame: 0 },
         );
         let mut screen = vt100::Parser::new(8, 20, 0);
         screen.process(b"protected");
@@ -297,41 +278,12 @@ mod tests {
             None,
             "file.rs",
             0,
-            Options {
-                colors: Colors::Rgb,
-
-                title_icon: Some(("◆".into(), "38;5;75")),
-                loading_frame: 2,
-                animation: None,
-            },
+            Options { colors: Colors::Rgb, title_icon: Some(("◆".into(), "38;5;75")), loading_frame: 2 },
         );
         let output = String::from_utf8(bytes).unwrap();
         assert!(output.contains("◆"));
         assert!(output.contains("file.rs"));
         assert!(output.contains("Loading preview"));
         assert!(output.contains("⠹"));
-    }
-
-    #[test]
-    fn reveal_starts_with_blank_content_and_completes_after_four_steps() {
-        let mut bytes = Vec::new();
-        let placement = Placement { frame: Rect { row: 0, col: 0, height: 4, width: 20 }, position: Position::Right };
-        let content = Text::plain("visible", 1);
-        draw(
-            &mut bytes,
-            &Ui::default(),
-            placement,
-            Some(&content),
-            "file",
-            0,
-            Options {
-                colors: Colors::Rgb,
-
-                title_icon: None,
-                loading_frame: 0,
-                animation: Some((super::super::config::Animation::Reveal, 0)),
-            },
-        );
-        assert!(!String::from_utf8(bytes).unwrap().contains("visible"));
     }
 }

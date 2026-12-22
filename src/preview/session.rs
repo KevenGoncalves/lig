@@ -12,7 +12,6 @@ use crate::keys::{Bindings, Key};
 use crate::popup::{self, Rect};
 use crate::preview::{
     self, Document, Request, Worker,
-    config::ShowOn,
     layout::{self, Placement, Position},
     menu, mouse, render, target,
 };
@@ -24,10 +23,6 @@ pub(super) use screen::ScreenTracking;
 /// Bound the history used to account for full-screen scrolling after a prompt begins.
 pub(super) const PROMPT_HISTORY: usize = 256;
 const REFRESH: Duration = Duration::from_millis(500);
-
-fn animation_frame_at(elapsed: Duration, duration_ms: u64) -> u8 {
-    if duration_ms == 0 { 4 } else { (elapsed.as_millis() * 4 / u128::from(duration_ms)).min(4) as u8 }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Input {
@@ -56,16 +51,14 @@ pub(super) struct State {
     bindings: Vec<(Key, Input)>,
     pub(super) cwd: PathBuf,
     pub(super) input_tail: String,
-    display: bool,
     wide_requested: bool,
     height_requested: bool,
     preferred_columns: u16,
     wide_order: Option<layout::WideOrder>,
     zoom_eligible: Option<bool>,
     selection: Option<usize>,
-    hover_target: Option<(usize, PathBuf)>,
-    hover_at: Option<Instant>,
-    suppressed_selection: Option<(usize, PathBuf)>,
+    /// The suggestion whose preview was closed; another one shows its own.
+    closed: Option<(usize, PathBuf)>,
     request: Option<Request>,
     pending_id: u64,
     refresh_at: Option<Instant>,
@@ -74,9 +67,6 @@ pub(super) struct State {
     title_icon: Option<(String, &'static str)>,
     loading_since: Option<Instant>,
     loading_frame: u8,
-    animation_target: Option<(usize, PathBuf)>,
-    animation_started: Option<Instant>,
-    animation_frame: u8,
     scroll: usize,
     // Available areas for rendering. viewport() fits the frame for painting.
     placement: Option<Placement>,
@@ -114,16 +104,13 @@ impl State {
             bindings,
             cwd: PathBuf::new(),
             input_tail: String::new(),
-            display: config.show_on == ShowOn::Always,
             wide_requested: false,
             height_requested: false,
             preferred_columns: 0,
             wide_order: None,
             zoom_eligible: None,
             selection: None,
-            hover_target: None,
-            hover_at: None,
-            suppressed_selection: None,
+            closed: None,
             request: None,
             pending_id: 0,
             refresh_at: None,
@@ -132,9 +119,6 @@ impl State {
             title_icon: None,
             loading_since: None,
             loading_frame: 0,
-            animation_target: None,
-            animation_started: None,
-            animation_frame: 4,
             scroll: 0,
             placement: None,
             drawn: None,
@@ -149,19 +133,6 @@ impl State {
     fn loading_wake(&self) -> Option<Instant> {
         let since = self.loading_since?;
         Some(since + Duration::from_millis(u64::from(self.loading_frame + 1) * 120))
-    }
-
-    fn animation_step(&self) -> u8 {
-        self.animation_frame
-    }
-
-    fn animation_wake(&self, effect: preview::config::Animation, duration_ms: u64) -> Option<Instant> {
-        if effect == preview::config::Animation::None || duration_ms == 0 {
-            return None;
-        }
-        let start = self.animation_started?;
-        let next = u64::from(self.animation_frame + 1);
-        (self.animation_frame < 4).then_some(start + Duration::from_millis((next * duration_ms).div_ceil(4)))
     }
 
     fn reset_zoom(&mut self) {
@@ -186,9 +157,6 @@ impl State {
         self.selection = None;
         self.loading_since = None;
         self.loading_frame = 0;
-        self.animation_target = None;
-        self.animation_started = None;
-        self.animation_frame = 4;
     }
 
     fn request(&mut self, request: Request, config: &preview::Config) {
@@ -380,71 +348,19 @@ impl Session {
 
     pub(super) fn preview_wake(&self) -> Option<Instant> {
         let preview = self.preview.as_ref()?;
-        [
-            preview.framer.wake(),
-            preview.refresh_at,
-            preview.hover_at,
-            preview.loading_wake(),
-            preview.animation_wake(self.cfg.preview.animation, self.cfg.preview.animation_duration_ms),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
+        [preview.framer.wake(), preview.refresh_at, preview.loading_wake()].into_iter().flatten().min()
     }
 
     pub(super) fn preview_tick(&mut self) {
-        let now = Instant::now();
-        let auto_due = self.preview.as_ref().is_some_and(|p| p.hover_at.is_some_and(|at| at <= now));
-        if auto_due {
-            let target = self.preview.as_ref().and_then(|p| p.hover_target.as_ref());
-            let still_selected = target.is_some_and(|(index, path)| {
-                *index == self.selected
-                    && self.items.get(*index).is_some_and(target::file_candidate)
-                    && self
-                        .items
-                        .get(*index)
-                        .and_then(|item| target::file_from_candidate(&self.line, item, &self.preview.as_ref()?.cwd))
-                        == Some(path.clone())
-            });
-            if self.popup_open() && self.resync.is_none() && still_selected {
-                if let Some(preview) = &mut self.preview {
-                    preview.display = true;
-                    preview.hover_at = None;
-                    preview.paint = true;
-                    preview.animation_started = Some(now);
-                    preview.animation_frame = 0;
-                    preview.animation_target = preview.hover_target.clone();
-                    self.mark_dirty();
-                }
-            } else if let Some(preview) = &mut self.preview {
-                preview.hover_at = None;
-            }
-        }
-        let mut needs_redraw = false;
-        if let Some(preview) = &mut self.preview {
-            if let Some(since) = preview.loading_since {
-                let frame = (since.elapsed().as_millis() / 120).min(u128::from(u8::MAX)) as u8;
-                if frame > preview.loading_frame {
-                    preview.loading_frame = frame;
-                    needs_redraw = true;
-                }
-            }
-            if self.cfg.preview.animation != preview::config::Animation::None
-                && self.cfg.preview.animation_duration_ms > 0
-                && let Some(started) = preview.animation_started
-            {
-                let frame = animation_frame_at(started.elapsed(), self.cfg.preview.animation_duration_ms);
-                if frame > preview.animation_frame {
-                    preview.animation_frame = frame;
-                    needs_redraw = true;
-                }
-            }
-            if needs_redraw {
+        if let Some(preview) = &mut self.preview
+            && let Some(since) = preview.loading_since
+        {
+            let frame = (since.elapsed().as_millis() / 120).min(u128::from(u8::MAX)) as u8;
+            if frame > preview.loading_frame {
+                preview.loading_frame = frame;
                 preview.paint = true;
+                self.mark_dirty();
             }
-        }
-        if needs_redraw {
-            self.mark_dirty();
         }
         if let Some(bytes) = self.preview.as_mut().and_then(|p| p.framer.expired()) {
             self.on_input(&bytes);
@@ -507,42 +423,18 @@ impl Session {
                 let Some(item) = self.items.get(self.selected).filter(|item| target::file_candidate(item)) else {
                     return false;
                 };
-                let current_key =
-                    target::file_from_candidate(&self.line, item, &preview.cwd).map(|path| (self.selected, path));
-                match action {
-                    Input::Toggle => {
-                        preview.display = !preview.display;
-                        if preview.display {
-                            preview.suppressed_selection = None;
-                            preview.animation_target = current_key.clone();
-                            preview.animation_started = Some(Instant::now());
-                            preview.animation_frame = 0;
-                        } else {
-                            preview.suppressed_selection = current_key.clone();
-                        }
-                        preview.hover_at = None;
-                    }
-                    Input::Open => {
-                        preview.display = true;
-                        preview.suppressed_selection = None;
-                        preview.hover_at = None;
-                        preview.animation_target = current_key.clone();
-                        preview.animation_started = Some(Instant::now());
-                        preview.animation_frame = 0;
-                    }
-                    Input::Close if preview.display => {
-                        preview.display = false;
-                        preview.suppressed_selection = current_key.clone();
-                        preview.hover_at = None;
-                    }
-                    Input::Close => return false,
-                    _ => unreachable!(),
+                let Some(path) = target::file_from_candidate(&self.line, item, &preview.cwd) else { return false };
+                let current = Some((self.selected, path));
+                let open = preview.closed != current;
+                if !open && action == Input::Close {
+                    return false;
                 }
+                preview.closed = current.filter(|_| open && action != Input::Open);
                 true
             }
             Input::Zoom => {
                 let Some(drawn) = preview.drawn else { return false };
-                if !preview.display || preview.selection != Some(self.selected) {
+                if preview.selection != Some(self.selected) {
                     return false;
                 }
                 if preview.zoom_eligible == Some(true) {
@@ -642,17 +534,12 @@ impl Session {
         let Some(preview) = self.preview.as_mut() else { return PreviewLayout::Hidden };
         if menu_closed {
             preview.cancel();
-            preview.hover_target = None;
-            preview.hover_at = None;
             preview.reset_zoom();
-            preview.suppressed_selection = None;
-            preview.display = self.cfg.preview.show_on == ShowOn::Always;
+            preview.closed = None;
             return PreviewLayout::Hidden;
         }
         if !fresh || preview.unavailable {
             preview.cancel();
-            preview.hover_target = None;
-            preview.hover_at = None;
             return PreviewLayout::Hidden;
         }
         let candidate = items
@@ -661,10 +548,7 @@ impl Session {
             .and_then(|item| target::file_from_candidate(&self.line, item, &preview.cwd).map(|path| (item, path)));
         let Some((item, path)) = candidate else {
             preview.cancel();
-            preview.hover_target = None;
-            preview.hover_at = None;
-            preview.suppressed_selection = None;
-            preview.display = self.cfg.preview.show_on == ShowOn::Always;
+            preview.closed = None;
             return PreviewLayout::Hidden;
         };
         let key = (self.selected, path.clone());
@@ -683,55 +567,11 @@ impl Session {
         let (glyph, color) =
             crate::icons::glyph(item.kind, item.icon, &item.label, crate::icons::use_nerd(&self.cfg.ui.icons));
         preview.title_icon = (self.cfg.ui.icons != "none").then(|| (glyph.to_owned(), color));
-        let changed = preview.animation_target.as_ref().is_some_and(|current| current != &key);
-        if changed {
-            preview.animation_target = None;
-            preview.hover_at = None;
-            preview.hover_target = None;
-            match self.cfg.preview.show_on {
-                ShowOn::Always => {
-                    preview.display = true;
-                    preview.suppressed_selection = None;
-                }
-                ShowOn::KeyToggle | ShowOn::OnHover => preview.display = false,
-            }
-        }
-        if preview.suppressed_selection.as_ref() != Some(&key) {
-            preview.suppressed_selection = None;
-        }
-        if (wide || config.show_on == ShowOn::Always) && preview.suppressed_selection.is_none() {
-            preview.display = true;
-        }
-        if !preview.display {
-            if self.cfg.preview.show_on == ShowOn::OnHover && preview.suppressed_selection.is_none() {
-                if preview.hover_target.as_ref() != Some(&key) {
-                    preview.hover_target = Some(key.clone());
-                    preview.hover_at =
-                        Some(Instant::now() + Duration::from_millis(self.cfg.preview.on_hover_open_delay));
-                }
-            } else {
-                preview.hover_target = None;
-                preview.hover_at = None;
-            }
-            if preview.wide_requested && preview.suppressed_selection.is_none() {
-                preview.placement = None;
-                preview.selection = None;
-                if eligible.is_none() {
-                    request.classify_only = true;
-                    preview.request(request, config);
-                }
-            } else {
-                preview.cancel();
-            }
+        if preview.closed.as_ref() == Some(&key) {
+            preview.cancel();
             return PreviewLayout::Hidden;
         }
-        preview.hover_target = None;
-        preview.hover_at = None;
-        if preview.animation_target.as_ref() != Some(&key) {
-            preview.animation_target = Some(key.clone());
-            preview.animation_started = Some(Instant::now());
-            preview.animation_frame = 0;
-        }
+        preview.closed = None;
         let screen = self.parser.screen();
         let size = screen.size();
         let cursor = screen.cursor_position();
@@ -861,10 +701,6 @@ impl Session {
                     colors: preview.colors,
                     title_icon: self.cfg.preview.show_title.then(|| preview.title_icon.clone()).flatten(),
                     loading_frame: preview.loading_frame,
-                    animation: (self.cfg.preview.animation != preview::config::Animation::None
-                        && self.cfg.preview.animation_duration_ms > 0
-                        && preview.animation_step() < 4)
-                        .then_some((self.cfg.preview.animation, preview.animation_step())),
                 },
             );
             preview.drawn = Some(placement);
@@ -931,19 +767,5 @@ impl Session {
         if let Some(preview) = &mut self.preview {
             preview.paint = true;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::animation_frame_at;
-    use std::time::Duration;
-
-    #[test]
-    fn animation_duration_controls_the_four_transition_frames() {
-        assert_eq!(animation_frame_at(Duration::ZERO, 300), 0);
-        assert_eq!(animation_frame_at(Duration::from_millis(75), 300), 1);
-        assert_eq!(animation_frame_at(Duration::from_millis(300), 300), 4);
-        assert_eq!(animation_frame_at(Duration::ZERO, 0), 4);
     }
 }

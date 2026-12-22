@@ -6,15 +6,6 @@ use crate::keys::Key;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ShowOn {
-    #[default]
-    Always,
-    KeyToggle,
-    OnHover,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
 pub enum Backend {
     #[default]
     Native,
@@ -28,15 +19,6 @@ pub(super) enum Fallback {
     #[default]
     Native,
     Metadata,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Animation {
-    #[default]
-    None,
-    Fade,
-    Reveal,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -118,13 +100,6 @@ impl Default for Keys {
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub enabled: bool,
-    pub show_on: ShowOn,
-    /// Delay before showing an unchanged selection in `on_hover` mode.
-    pub on_hover_open_delay: u64,
-    /// Visual transition when a preview becomes visible.
-    pub animation: Animation,
-    /// Duration of preview entrance transitions in milliseconds; 0 disables animation.
-    pub animation_duration_ms: u64,
     pub min_height: u16,
     pub max_height: u16,
     pub adaptive_size: bool,
@@ -151,10 +126,6 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             enabled: false,
-            show_on: ShowOn::Always,
-            on_hover_open_delay: 500,
-            animation: Animation::None,
-            animation_duration_ms: 300,
             min_height: 10,
             max_height: 20,
             adaptive_size: true,
@@ -187,12 +158,6 @@ impl Config {
         }
         if !(1..=30_000).contains(&self.timeout_ms) || self.cache_entries > 64 {
             return Err("preview.timeout_ms must be 1–30000 and cache_entries must be 0–64".into());
-        }
-        if self.on_hover_open_delay > 30_000 {
-            return Err("preview.on_hover_open_delay must be 0–30000".into());
-        }
-        if self.animation_duration_ms > 30_000 {
-            return Err("preview.animation_duration_ms must be 0–30000".into());
         }
         if !(1..=128).contains(&self.scroll_step) {
             return Err("preview.scroll_step must be 1–128".into());

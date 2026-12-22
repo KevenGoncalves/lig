@@ -250,13 +250,11 @@ script = 'printf "SHELL:%s:%s" "$LIG_PREVIEW_EXT" "$LIG_PREVIEW_HEIGHT"'
         term.send(b'\t')
         term.wait_text('SHELL:log:6', before)
 
-    def test_hidden_preview_and_live_file_refresh_without_help_labels(self):
+    def test_untitled_preview_refreshes_with_the_file_and_closes(self):
         term = self.shell(
             """[preview]
 enabled = true
-show_on = "key_toggle"
 show_title = false
-show_controls = true
 [preview.keys]
 close = "f7"
 """
@@ -266,13 +264,7 @@ close = "f7"
         (term.home / 'sample-b.txt').write_text('SECOND_SELECTED')
         before = len(term.output)
         term.send('cat sample-')
-        term.wait_popup('sample-a.txt', before)
-        self.assertNotIn(b'alt-p preview', term.plain(before))
-        self.assertNotIn(b'INITIAL_SELECTED', term.plain(before))
-        before = len(term.output)
-        term.send(b'\x1bp')
         term.wait_text('INITIAL_SELECTED', before)
-        self.assertNotIn(b'f7 hide', term.plain(before))
         self.assertNotIn('╭ sample-a.txt '.encode(), term.plain(before))
         before = len(term.output)
         selected.write_text('CHANGED_SELECTED_FILE')
@@ -280,15 +272,13 @@ close = "f7"
         before = len(term.output)
         term.send(b'\x1b[18~')
         term.wait_for(lambda: b'\x1b[?1006l' in term.output[before:])
-        self.assertNotIn(b'alt-p preview', term.plain(before))
         self.assertNotIn(b'CHANGED_SELECTED_FILE', term.plain(before))
         before = len(term.output)
-        term.send(b'\t')
-        time.sleep(0.12)
-        self.assertNotIn(b'SECOND_SELECTED', term.plain(before))
+        term.send(b'\x1bp')
+        term.wait_text('CHANGED_SELECTED_FILE', before)
 
-    def test_always_mode_reopens_after_toggle_close_on_next_selection(self):
-        term = self.shell('[preview]\nenabled = true\nshow_on = "always"\n')
+    def test_closed_preview_opens_again_for_the_next_selection(self):
+        term = self.shell('[preview]\nenabled = true\n')
         (term.home / 'sample-a.txt').write_text('ALWAYS_SELECTED_A')
         (term.home / 'sample-b.txt').write_text('ALWAYS_SELECTED_B')
         before = len(term.output)
@@ -302,45 +292,20 @@ close = "f7"
         term.send(b'\t')
         term.wait_text('ALWAYS_SELECTED_B', before)
 
-    def test_auto_open_waits_for_stable_selection_and_uses_custom_title_icon(self):
-        term = self.shell(
-            '''[ui]
+    def test_title_uses_the_custom_icon(self):
+        term = self.shell('''[ui]
 icons = "unicode"
 [icons]
 "*.txt" = { glyph = "T", color = "202" }
 [preview]
 enabled = true
-show_on = "on_hover"
-on_hover_open_delay = 5000
-animation = "reveal"
-'''
-        )
-        (term.home / 'sample-a.txt').write_text('AUTO_PREVIEW_A')
-        (term.home / 'sample-b.txt').write_text('AUTO_PREVIEW_B')
+''')
+        (term.home / 'sample-a.txt').write_text('TITLED_CONTENT')
+        (term.home / 'sample-b.txt').touch()
         before = len(term.output)
-        started = time.monotonic()
         term.send('cat sample-')
-        term.wait_popup('sample-a.txt', before)
-        time.sleep(0.12)
-        # A loaded runner may not schedule this process until the delay has elapsed.
-        if time.monotonic() - started < 5:
-            self.assertNotIn(b'AUTO_PREVIEW_A', term.plain(before))
-        term.wait_text('AUTO_PREVIEW_A', before)
+        term.wait_text('TITLED_CONTENT', before)
         self.assertIn(b'T sample-a.txt', term.plain(before))
-
-        # Drain the remaining reveal frames before marking the close boundary.
-        term.read(0.6)
-        before = len(term.output)
-        term.send(b'\x1bp')
-        time.sleep(0.45)
-        self.assertNotIn(b'AUTO_PREVIEW_A', term.plain(before))
-        before = len(term.output)
-        started = time.monotonic()
-        term.send(b'\t')
-        time.sleep(0.12)
-        if time.monotonic() - started < 5:
-            self.assertNotIn(b'AUTO_PREVIEW_B', term.plain(before))
-        term.wait_text('AUTO_PREVIEW_B', before)
 
 
 @unittest.skipUnless(ZSH and shutil.which('tmux'), 'zsh and tmux are required')
@@ -534,14 +499,11 @@ adaptive_size = false
 width = 85
 [preview]
 enabled = true
-show_on = "key_toggle"
 """)
         def menu_width(screen):
             match = re.search(r'╭(─+)╮', screen)
             return len(match[1]) + 2 if match else None
 
-        self.wait(lambda s: menu_width(s) == 85)
-        self.tmux('send-keys', '-t', 'test:0.0', 'M-p')
         screen = self.wait(lambda s: self.frame(s) and 'MUST_RESTORE_A' in s)
         frame = self.frame(screen)
         menu = re.search(r'╭(─+)╮', screen.splitlines()[frame[0]])
@@ -612,15 +574,12 @@ file = { glyph = "◆", color = "196" }
 wrap_around = true
 [preview]
 enabled = true
-show_on = "key_toggle"
 [preview.image]
 backend = "shell"
-script = 'touch "$HOME/unrequested-image-preview"; printf "IMAGE_PREVIEW"'
+script = 'printf "IMAGE_PREVIEW"'
 [preview.keys]
 zoom = "alt-x"
 """)
-        self.wait(lambda s: '◆ pick-a.txt' in s and self.frame(s, None))
-        self.tmux('send-keys', '-t', 'test:0.0', 'M-p')
         compact = self.wait(lambda s: 'MUST_RESTORE_A' in s and self.frame(s))
         before = self.terminal_position()
 
@@ -644,10 +603,8 @@ zoom = "alt-x"
         self.wait(lambda s: horizontal(s, 'pick-b.txt', 'MUST_RESTORE_B'))
         self.tmux('send-keys', '-t', 'test:0.0', 'Tab')
         self.wait(lambda s: self.frame(s, None) and self.frame(s, 'pick-b.txt') is None)
-        self.assertNotIn('IMAGE_PREVIEW', self.screen())
         self.tmux('send-keys', '-t', 'test:0.0', 'Tab')
         self.wait(lambda s: horizontal(s, 'pick-a.txt', 'MUST_RESTORE_A'))
-        self.assertFalse((self.home / 'unrequested-image-preview').exists())
 
         self.tmux('send-keys', '-t', 'test:0.0', 'M-p')
         self.wait(lambda s: self.frame(s, None) and 'MUST_RESTORE_A' not in s)
@@ -658,8 +615,6 @@ zoom = "alt-x"
         self.tmux('send-keys', '-t', 'test:0.0', 'C-u')
         self.wait(lambda s: 'cat pick-' not in s)
         self.tmux('send-keys', '-t', 'test:0.0', '-l', 'cat pick-')
-        self.wait(lambda s: self.frame(s, None))
-        self.tmux('send-keys', '-t', 'test:0.0', 'M-p')
         self.wait(lambda s: self.frame(s) == self.frame(compact) and 'MUST_RESTORE_A' in s)
 
     def test_accepting_a_candidate_ends_the_zoom(self):
@@ -730,11 +685,8 @@ width = 65
 description_position = "{position}"
 [preview]
 enabled = true
-show_on = "key_toggle"
 """, command='previewfixture pick-')
                 try:
-                    self.wait(lambda s: 'DESCRIPTION_A' in s)
-                    self.tmux('send-keys', '-t', 'test:0.0', 'M-p')
                     compact = self.wait(lambda s: 'MUST_RESTORE_A' in s and self.frame(s))
                     self.assertNotIn('DESCRIPTION_', compact)
                     self.tmux('send-keys', '-t', 'test:0.0', 'M-z')
@@ -802,29 +754,24 @@ min_height = 3
         self.wait(lambda s: s == original)
         self.assertEqual(self.terminal_position(), position)
 
-    def test_popup_without_visible_preview_scrolls_like_upstream(self):
-        for config in ('enabled = false', 'enabled = true\nshow_on = "key_toggle"'):
-            with self.subTest(config=config):
-                (self.home / 'config/lig/config.toml').write_text(f'[preview]\n{config}\n')
-                self.tmux('new-session', '-d', '-x', '100', '-y', '18', '-s', 'test', '-c', str(self.home),
-                          '/bin/sh', '-c', r'printf "\033[4;70HPRE_LIG_OUTPUT\033[17;1H"; exec "$0" -i', ZSH)
-                try:
-                    self.wait(lambda s: 'PRE_LIG_OUTPUT' in s and 'RIGHT_PROMPT' in s)
-                    row, history = map(int, self.terminal_position().split())
-                    self.tmux('send-keys', '-t', 'test:0.0', '-l', 'cat pick-')
-                    visible = self.wait(lambda s: self.frame(s, None) and 'pick-a.txt' in s)
-                    self.assertIsNone(self.frame(visible))
-                    self.assertIn('FIRST_PROMPT_LINE', visible)
-                    self.assertIn('RIGHT_PROMPT', visible)
-                    scrollback = self.tmux('capture-pane', '-pt', 'test:0.0', '-S', '-')
-                    self.assertEqual(scrollback.count('PRE_LIG_OUTPUT'), 1)
-                    cursor, scrolled = map(int, self.terminal_position().split())
-                    self.assertGreater(scrolled, history)
-                    self.assertEqual(row - cursor, scrolled - history)
-                    self.tmux('send-keys', '-t', 'test:0.0', 'Escape')
-                    self.wait(lambda s: self.frame(s, None) is None and 'cat pick-' in s)
-                finally:
-                    self.close_server()
+    def test_popup_scrolls_the_same_with_previews_disabled(self):
+        (self.home / 'config/lig/config.toml').write_text('[preview]\nenabled = false\n')
+        self.tmux('new-session', '-d', '-x', '100', '-y', '18', '-s', 'test', '-c', str(self.home),
+                  '/bin/sh', '-c', r'printf "\033[4;70HPRE_LIG_OUTPUT\033[17;1H"; exec "$0" -i', ZSH)
+        self.wait(lambda s: 'PRE_LIG_OUTPUT' in s and 'RIGHT_PROMPT' in s)
+        row, history = map(int, self.terminal_position().split())
+        self.tmux('send-keys', '-t', 'test:0.0', '-l', 'cat pick-')
+        visible = self.wait(lambda s: self.frame(s, None) and 'pick-a.txt' in s)
+        self.assertIsNone(self.frame(visible))
+        self.assertIn('FIRST_PROMPT_LINE', visible)
+        self.assertIn('RIGHT_PROMPT', visible)
+        scrollback = self.tmux('capture-pane', '-pt', 'test:0.0', '-S', '-')
+        self.assertEqual(scrollback.count('PRE_LIG_OUTPUT'), 1)
+        cursor, scrolled = map(int, self.terminal_position().split())
+        self.assertGreater(scrolled, history)
+        self.assertEqual(row - cursor, scrolled - history)
+        self.tmux('send-keys', '-t', 'test:0.0', 'Escape')
+        self.wait(lambda s: self.frame(s, None) is None and 'cat pick-' in s)
 
     def test_popup_above_first_prompt_after_startup_resize_with_preview_disabled(self):
         (self.home / 'config/lig/config.toml').write_text('[preview]\nenabled = false\n')

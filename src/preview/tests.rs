@@ -61,12 +61,8 @@ fn configuration_is_opt_in_validated_and_resolves_rules() {
         r#"
         [preview]
         enabled = true
-        show_on = "on_hover"
         min_height = 11
         max_height = 18
-        on_hover_open_delay = 450
-        animation = "reveal"
-        animation_duration_ms = 600
         [preview.text]
         max_lines = 120
         line_numbers = false
@@ -84,10 +80,6 @@ fn configuration_is_opt_in_validated_and_resolves_rules() {
     .preview;
     assert_eq!(cfg.min_height, 11);
     assert_eq!(cfg.max_height, 18);
-    assert_eq!(cfg.show_on, config::ShowOn::OnHover);
-    assert_eq!(cfg.on_hover_open_delay, 450);
-    assert_eq!(cfg.animation, config::Animation::Reveal);
-    assert_eq!(cfg.animation_duration_ms, 600);
     assert_eq!(cfg.text.max_lines, 120);
     assert_eq!(cfg.image.max_lines, 80);
     assert_eq!(routing::engine(&cfg, "json", routing::Category::Text).backend, Backend::Command);
@@ -112,11 +104,10 @@ fn configuration_is_opt_in_validated_and_resolves_rules() {
         "[preview]\nstart_hidden = true",
         "[preview]\nauto_open_delay_ms = 10",
         "[preview]\nlayout = 'inline'",
-        "[preview]\non_hover_open_delay = 30001",
         "[preview.text]\nmax_lines = 5000",
-        "[preview]\nanimation_duration_ms = 30001",
         "[preview]\nscreen_margin = 41",
-        "[preview]\nanimation = 'slide'",
+        "[preview]\nanimation = 'fade'",
+        "[preview]\nshow_on = 'always'",
         "[preview]\nunknown = 1",
         "[preview.text]\nbackend = 'command'",
         "[preview.text]\nbackend = 'shell'",
@@ -360,10 +351,6 @@ fn preview_key_defaults_distinguish_visibility_and_zoom() {
     assert!(!roundtrip.contains("show_controls") && !roundtrip.contains("preserve_completion"));
     assert!(crate::config::Config::parse("[preview.keys]\nzoom='alt-P'\nopen='shift-alt-p'").is_err());
     let defaults = crate::config::Config::parse("").unwrap().preview;
-    assert_eq!(defaults.show_on, config::ShowOn::Always);
-    assert_eq!(defaults.on_hover_open_delay, 500);
-    assert_eq!(defaults.animation, config::Animation::None);
-    assert_eq!(defaults.animation_duration_ms, 300);
     assert_eq!(defaults.min_height, 10);
     assert_eq!(defaults.max_height, 20);
 }
