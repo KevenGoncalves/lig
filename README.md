@@ -266,7 +266,8 @@ Type as usual; the popup shows what fits.
 
 ## Configuration
 
-[File previews](docs/preview.md) open beside the completion menu. Alt+Z expands text files and Git diffs to the terminal width.
+[File previews](docs/preview.md) beside the completion menu are off by default:
+`[preview] enabled = true` turns them on.
 
 Settings live in `~/.config/lig/config.toml`. `lig config` prints every option with its
 default; the common ones:

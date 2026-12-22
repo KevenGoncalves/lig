@@ -197,15 +197,7 @@ fn run_shell(r: &mut Report, lig: &Path, shell: &str) -> anyhow::Result<()> {
     let dir = scratch(shell);
     let config = dir.join("config");
     std::fs::create_dir_all(config.join("lig"))?;
-    let provider = if cfg!(windows) {
-        "interpreter = 'powershell.exe'\nscript = 'Get-ChildItem -LiteralPath $env:LIG_PREVIEW_FILE | Select-Object -ExpandProperty Name'\n"
-    } else {
-        "interpreter = 'sh'\nscript = 'ls -1 -- \"$LIG_PREVIEW_FILE\"'\n"
-    };
-    std::fs::write(
-        config.join("lig/config.toml"),
-        format!("[preview]\nenabled = true\ntimeout_ms = 15000\n[preview.directory]\nbackend = 'shell'\n{provider}"),
-    )?;
+    std::fs::write(config.join("lig/config.toml"), "[preview]\nenabled = true\ntimeout_ms = 15000\n")?;
     std::fs::write(dir.join("alpha/preview-marker.txt"), "preview marker\n")?;
     let mut cmd = pty::Command::new(lig);
     cmd.arg("shell").arg("--shell").arg(shell).env("LIG_LOG", "1");
